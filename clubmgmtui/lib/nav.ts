@@ -1,4 +1,6 @@
 import {
+  Boxes,
+  Contact,
   ClipboardList,
   Grid2x2,
   Layers,
@@ -49,11 +51,26 @@ export const NAV_ITEMS: NavItem[] = [
     primary: true,
     section: "daily",
   },
+  {
+    href: "/customers/",
+    label: "Customers",
+    icon: Contact,
+    roles: ["admin", "worker"],
+    primary: true,
+    section: "daily",
+  },
   { href: "/admin/prices/", label: "Prices", icon: Tag, roles: ["admin"], section: "manage" },
   {
     href: "/admin/tables/",
     label: "Tables setup",
     icon: Layers,
+    roles: ["admin"],
+    section: "manage",
+  },
+  {
+    href: "/admin/inventory/",
+    label: "Inventory",
+    icon: Boxes,
     roles: ["admin"],
     section: "manage",
   },

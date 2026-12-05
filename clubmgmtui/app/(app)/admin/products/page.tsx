@@ -34,6 +34,9 @@ function ProductDialog({ product, onClose }: { product: Product | null; onClose:
   );
   const [costPaise, setCostPaise] = useState<number | null>(product?.costPricePaise ?? null);
   const [active, setActive] = useState(product?.isActive ?? true);
+  const [trackStock, setTrackStock] = useState(product?.trackStock ?? true);
+  const [unitsPerBox, setUnitsPerBox] = useState(String(product?.unitsPerBox ?? 1));
+  const [lowLevel, setLowLevel] = useState(String(product?.lowStockLevel ?? 0));
   const save = useMutation({
     mutationFn: () => {
       const body = {
@@ -42,6 +45,9 @@ function ProductDialog({ product, onClose }: { product: Product | null; onClose:
         unitLabel: unit.trim() || "pc",
         sellingPricePaise: sellPaise,
         costPricePaise: cost.trim() ? costPaise : null,
+        trackStock,
+        unitsPerBox: Math.max(1, Number(unitsPerBox) || 1),
+        lowStockLevel: Number(lowLevel) || 0,
       };
       return product
         ? api(`/products/${product.id}`, { method: "PATCH", body: { ...body, isActive: active } })
@@ -113,6 +119,40 @@ function ProductDialog({ product, onClose }: { product: Product | null; onClose:
               />
             </Field>
           </div>
+          <label className="flex min-h-11 items-center justify-between rounded-md border px-3 text-sm font-medium">
+            <span>
+              Track stock
+              <span className="block text-xs font-normal text-muted-foreground">
+                Off for things with no shelf count
+              </span>
+            </span>
+            <input
+              type="checkbox"
+              className="size-5 accent-[var(--primary)]"
+              checked={trackStock}
+              onChange={(e) => setTrackStock(e.target.checked)}
+            />
+          </label>
+          {trackStock && (
+            <div className="grid grid-cols-2 gap-2">
+              <Field label="Units per box" htmlFor="p-box" hint="1 if bought singly">
+                <Input
+                  id="p-box"
+                  inputMode="numeric"
+                  value={unitsPerBox}
+                  onChange={(e) => setUnitsPerBox(e.target.value.replace(/\D/g, ""))}
+                />
+              </Field>
+              <Field label="Low-stock level" htmlFor="p-low" hint="Warn at or below">
+                <Input
+                  id="p-low"
+                  inputMode="numeric"
+                  value={lowLevel}
+                  onChange={(e) => setLowLevel(e.target.value.replace(/\D/g, ""))}
+                />
+              </Field>
+            </div>
+          )}
           {product && (
             <label className="flex min-h-11 items-center justify-between rounded-md border px-3 text-sm font-medium">
               On sale

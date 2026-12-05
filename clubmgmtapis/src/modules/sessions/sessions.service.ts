@@ -6,6 +6,7 @@ import { writeAudit, type Actor } from "../audit/audit.js";
 import { catalogRepo } from "../catalog/catalog.repo.js";
 import { customersRepo } from "../customers/customers.js";
 import { loadSession, sessionView } from "./billing-input.js";
+import { deductStock, reverseStock } from "../stock/ledger.js";
 import { sessionsRepo } from "./sessions.repo.js";
 
 const MAX_BACKDATE_MS = 12 * 3_600_000;
@@ -122,8 +123,8 @@ export function createSessionsService(deps: { db: Db; now: () => Date }) {
           if (!table || !table.isActive)
             throw unprocessable("UNKNOWN_TABLE", "This table does not exist or is not in use");
           if (await sessionsRepo.liveSessionOnTable(tx, table.id)) throw tableBusy();
-          if (v.customerId && !(await customersRepo.findById(tx, v.customerId)))
-            throw unprocessable("UNKNOWN_CUSTOMER", "Customer not found");
+          if (v.customerId && !(await customersRepo.findById(tx, v.customerId))?.isActive)
+            throw unprocessable("UNKNOWN_CUSTOMER", "Customer not found or no longer active");
           const rate = await rateFor(tx, table.tableTypeId, effectiveStart);
 
           const s = await sessionsRepo.insert(tx, {
@@ -291,6 +292,11 @@ export function createSessionsService(deps: { db: Db; now: () => Date }) {
           unitCostPaise: p.costPricePaise,
           addedBy: actor.userId,
         });
+        await deductStock(
+          tx,
+          [{ productId: p.id, quantity: v.quantity, refType: "session_item", refId: item.id }],
+          actor.userId,
+        );
         await sessionsRepo.update(tx, s.id, {});
         return {
           after: {
@@ -310,6 +316,7 @@ export function createSessionsService(deps: { db: Db; now: () => Date }) {
         const item = await sessionsRepo.findItem(tx, s.id, itemId);
         if (!item) throw notFound("Item");
         await sessionsRepo.deleteItem(tx, item.id);
+        await reverseStock(tx, "session_item", item.id, actor.userId, "item removed");
         await sessionsRepo.update(tx, s.id, {});
         return {
           before: {
@@ -328,6 +335,9 @@ export function createSessionsService(deps: { db: Db; now: () => Date }) {
         assertEditable(s);
         assertVersion(s, v.version);
         await sessionsRepo.endRunningSegment(tx, s.id, at);
+        for (const { item } of await sessionsRepo.items(tx, s.id)) {
+          await reverseStock(tx, "session_item", item.id, actor.userId, "session voided");
+        }
         await sessionsRepo.update(tx, s.id, { status: "void", endedAt: at, voidReason: v.reason });
         return { before: { status: s.status }, after: { status: "void" }, reason: v.reason };
       });

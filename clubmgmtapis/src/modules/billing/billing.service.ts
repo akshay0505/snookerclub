@@ -11,6 +11,8 @@ import { settingsRepo } from "../settings/settings.repo.js";
 import { engineInput, loadSession, billResultFor } from "../sessions/billing-input.js";
 import { assertEditable, assertVersion } from "../sessions/sessions.service.js";
 import { sessionsRepo } from "../sessions/sessions.repo.js";
+import { deductStock, reverseStock } from "../stock/ledger.js";
+import { chargeCredit, dueOf, reverseBillCredit } from "../credit/credit-ledger.js";
 import { billsRepo } from "./bills.repo.js";
 
 export interface PaymentInput {
@@ -111,17 +113,26 @@ export async function saveBill(
       receivedAt: v.at,
     })),
   );
+  // Pay later: the credit part goes on the customer's account, limit-checked, in this transaction.
+  await chargeCredit(tx, {
+    customerId: v.customerId,
+    amountPaise: v.payments
+      .filter((p) => p.method === "credit")
+      .reduce((s, p) => s + p.amountPaise, 0),
+    billId: bill.id,
+    at: v.at,
+    actorId: v.actor.userId,
+  });
   return bill;
 }
 
 /** Plain JSON for a bill. Workers never see cost. */
 export async function billViewOf(ex: Executor, bill: Bill, role: Role) {
-  const [lines, pays, closedByName, reversedByName] = await Promise.all([
-    billsRepo.lines(ex, bill.id),
-    billsRepo.payments(ex, [bill.id]),
-    billsRepo.userName(ex, bill.closedBy),
-    billsRepo.userName(ex, bill.reversedBy),
-  ]);
+  // Sequential on purpose: `ex` may be a transaction, and one connection runs one query at a time.
+  const lines = await billsRepo.lines(ex, bill.id);
+  const pays = await billsRepo.payments(ex, [bill.id]);
+  const closedByName = await billsRepo.userName(ex, bill.closedBy);
+  const reversedByName = await billsRepo.userName(ex, bill.reversedBy);
   return {
     id: bill.id,
     billNumber: bill.billNumber,
@@ -184,10 +195,20 @@ export function createBillingService(deps: { db: Db; now: () => Date }) {
       const at = now();
       const loaded = await loadSession(db, s);
       const result = runEngine(() => computeBill(engineInput(loaded, at, adjustment)));
+      const c = s.customerId ? await customersRepo.findById(db, s.customerId) : undefined;
       return {
         serverNow: at.toISOString(),
         version: s.version,
         customerName: loaded.customerName,
+        /** Set only for a saved, active customer: the pay step offers credit only then. */
+        credit: c?.isActive
+          ? {
+              customerId: c.id,
+              customerName: c.name,
+              duePaise: await dueOf(db, c.id),
+              limitPaise: c.creditLimitPaise,
+            }
+          : null,
         preview: billResultFor(role, result),
       };
     },
@@ -284,7 +305,8 @@ export function createBillingService(deps: { db: Db; now: () => Date }) {
         let customerName = v.customerName?.trim() || null;
         if (v.customerId) {
           const c = await customersRepo.findById(tx, v.customerId);
-          if (!c) throw unprocessable("UNKNOWN_CUSTOMER", "Customer not found");
+          if (!c?.isActive)
+            throw unprocessable("UNKNOWN_CUSTOMER", "Customer not found or no longer active");
           customerName = c.name;
         }
         const result = runEngine(() =>
@@ -311,6 +333,16 @@ export function createBillingService(deps: { db: Db; now: () => Date }) {
           at,
           actor,
         });
+        await deductStock(
+          tx,
+          items.map((i) => ({
+            productId: i.productId,
+            quantity: i.quantity,
+            refType: "bill" as const,
+            refId: bill.id,
+          })),
+          actor.userId,
+        );
         await writeAudit(tx, {
           userId: actor.userId,
           requestId: actor.requestId,
@@ -348,12 +380,14 @@ export function createBillingService(deps: { db: Db; now: () => Date }) {
       const methodsByBill = new Map<string, Set<string>>();
       let cashPaise = 0;
       let upiPaise = 0;
+      let creditPaise = 0;
       for (const { payment: p } of pays) {
         if (!methodsByBill.has(p.billId)) methodsByBill.set(p.billId, new Set());
         methodsByBill.get(p.billId)!.add(p.method);
         if (!p.reversedAt) {
           if (p.method === "cash") cashPaise += p.amountPaise;
           if (p.method === "upi") upiPaise += p.amountPaise;
+          if (p.method === "credit") creditPaise += p.amountPaise;
         }
       }
       const paid = rows.filter((r) => r.bill.status === "paid");
@@ -366,6 +400,7 @@ export function createBillingService(deps: { db: Db; now: () => Date }) {
           totalPaise: paid.reduce((s, r) => s + r.bill.totalPaise, 0),
           cashPaise,
           upiPaise,
+          creditPaise,
         },
         items: rows.map(({ bill, tableName, closedByName }) => ({
           id: bill.id,
@@ -422,6 +457,18 @@ export function createBillingService(deps: { db: Db; now: () => Date }) {
             .where(eq(counterOrders.id, bill.counterOrderId));
           sessionStatus = "tab reopened";
         }
+        // A quick counter sale has nowhere to keep its items, so its stock comes back.
+        // Session and tab bills keep their items attached, so their stock stays out.
+        if (bill.kind === "counter" && !bill.counterOrderId) {
+          await reverseStock(tx, "bill", bill.id, actor.userId, "bill reopened");
+        }
+        await reverseBillCredit(
+          tx,
+          bill.id,
+          at,
+          actor.userId,
+          `Bill ${bill.billNumber} reopened: ${reason}`,
+        );
         await billsRepo.reverse(tx, bill.id, actor.userId, reason, at);
         await writeAudit(tx, {
           userId: actor.userId,

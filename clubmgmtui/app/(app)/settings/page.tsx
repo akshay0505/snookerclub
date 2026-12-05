@@ -30,6 +30,7 @@ function SettingsForm({ initial }: { initial: ClubSettings }) {
     timezone: initial.timezone,
     businessDayCutoffHour: initial.businessDayCutoffHour,
     billPrefix: initial.billPrefix,
+    allowNegativeStock: initial.allowNegativeStock,
   });
   const changed = (Object.keys(form) as (keyof typeof form)[]).filter(
     (k) => form[k] !== initial[k],
@@ -114,6 +115,20 @@ function SettingsForm({ initial }: { initial: ClubSettings }) {
             onChange={(e) => setForm({ ...form, billPrefix: e.target.value.toUpperCase() })}
           />
         </Field>
+        <label className="flex min-h-11 items-center justify-between gap-3 rounded-md border px-3 py-2 text-sm font-medium">
+          <span>
+            Allow selling below zero stock
+            <span className="block text-xs font-normal text-muted-foreground">
+              When off, a sale that needs more than the shelf count is refused.
+            </span>
+          </span>
+          <input
+            type="checkbox"
+            className="size-5 shrink-0 accent-[var(--primary)]"
+            checked={form.allowNegativeStock}
+            onChange={(e) => setForm({ ...form, allowNegativeStock: e.target.checked })}
+          />
+        </label>
         {save.error && !issues && (
           <p className="text-sm text-destructive" role="alert">
             {save.error.message}

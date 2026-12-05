@@ -4,6 +4,8 @@ import { useQuery } from "@tanstack/react-query";
 import { api } from "./api";
 import type {
   BoardTable,
+  CreditInfo,
+  CreditSummary,
   CounterTab,
   Customer,
   Product,
@@ -23,6 +25,8 @@ export const keys = {
   bill: (id: string) => ["bill", id] as const,
   customers: (q: string) => ["customers", q] as const,
   tabs: ["counter-tabs"] as const,
+  customer: (id: string) => ["customer", id] as const,
+  creditSummary: ["credit-summary"] as const,
   tab: (id: string) => ["counter-tab", id] as const,
 };
 
@@ -58,7 +62,8 @@ export function useProducts(all = false) {
   return useQuery({
     queryKey: keys.products(all),
     queryFn: async () => (await api<{ items: Product[] }>(`/products${all ? "?all=1" : ""}`)).items,
-    staleTime: 60_000,
+    // Stock counts change as other phones sell.
+    refetchInterval: POLL_MS * 2,
   });
 }
 
@@ -103,5 +108,33 @@ export function useTab(id: string | null) {
     queryFn: async () => (await api<{ tab: CounterTab }>(`/counter-tabs/${id}`)).tab,
     enabled: !!id,
     refetchInterval: POLL_MS,
+  });
+}
+
+export function useCustomer(id: string | null | undefined) {
+  return useQuery({
+    queryKey: keys.customer(id ?? ""),
+    queryFn: async () => (await api<{ customer: Customer }>(`/customers/${id}`)).customer,
+    enabled: !!id,
+  });
+}
+
+/** The credit position of a saved, active customer, for the pay step. */
+export function useCreditInfo(customerId: string | null | undefined): CreditInfo | null {
+  const { data } = useCustomer(customerId);
+  if (!data || data.isActive === false) return null;
+  return {
+    customerId: data.id,
+    customerName: data.name,
+    duePaise: data.duePaise ?? 0,
+    limitPaise: data.creditLimitPaise ?? null,
+  };
+}
+
+export function useCreditSummary() {
+  return useQuery({
+    queryKey: keys.creditSummary,
+    queryFn: () => api<CreditSummary>("/credit/summary"),
+    refetchInterval: 60_000,
   });
 }

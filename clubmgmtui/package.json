@@ -27,6 +27,7 @@
     "tailwind-merge": "^3.7.3"
   },
   "devDependencies": {
+    "@next/env": "16.5.0",
     "@playwright/test": "^1.65.2",
     "@tailwindcss/turbopack": "4.3.3",
     "@types/node": "^24",

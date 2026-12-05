@@ -29,6 +29,8 @@ import { createCatalogService } from "./modules/catalog/catalog.service.js";
 import { createCustomersService, customersRoutes } from "./modules/customers/customers.js";
 import { sessionsRoutes } from "./modules/sessions/sessions.routes.js";
 import { counterTabsRoutes } from "./modules/counter-tabs/counter-tabs.routes.js";
+import { stockRoutes } from "./modules/stock/stock.routes.js";
+import { createStockService } from "./modules/stock/stock.service.js";
 import { createCounterTabsService } from "./modules/counter-tabs/counter-tabs.service.js";
 import { createSessionsService } from "./modules/sessions/sessions.service.js";
 import { createUsersService } from "./modules/users/users.service.js";
@@ -58,10 +60,11 @@ export function buildApp(deps: {
   const settings = createSettingsService({ db });
   const audit = createAuditService({ db });
   const catalog = createCatalogService({ db, now });
-  const customers = createCustomersService({ db });
+  const customers = createCustomersService({ db, now });
   const sessions = createSessionsService({ db, now });
   const billing = createBillingService({ db, now });
   const tabs = createCounterTabsService({ db, now });
+  const stock = createStockService({ db, now });
 
   const app = express();
   app.disable("x-powered-by");
@@ -131,15 +134,23 @@ export function buildApp(deps: {
   app.use(healthRoutes({ guards, db }));
 
   const api = Router();
-  api.use("/auth", authRoutes({ guards, auth, cookieSecure: config.COOKIE_SECURE }));
+  api.use(
+    "/auth",
+    authRoutes({
+      guards,
+      auth,
+      cookies: { secure: config.COOKIE_SECURE, sameSite: config.COOKIE_SAMESITE },
+    }),
+  );
   api.use("/users", usersRoutes({ guards, users }));
   api.use("/settings", settingsRoutes({ guards, settings }));
   api.use("/audit-logs", auditRoutes({ guards, audit }));
-  api.use("/customers", customersRoutes({ guards, customers }));
+  api.use(customersRoutes({ guards, customers }));
   api.use(catalogRoutes({ guards, catalog }));
   api.use(sessionsRoutes({ guards, sessions, billing }));
   api.use(billsRoutes({ guards, billing }));
   api.use("/counter-tabs", counterTabsRoutes({ guards, tabs }));
+  api.use(stockRoutes({ guards, stock }));
   app.use("/api/v1", api);
 
   app.use(notFoundHandler);

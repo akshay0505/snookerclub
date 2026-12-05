@@ -5,6 +5,8 @@ import Link from "next/link";
 import { Pause, Play, Plus, RotateCcw } from "lucide-react";
 import { useState } from "react";
 import { PageHeader } from "@/components/app-shell";
+import { CreditSummaryCard } from "@/components/customers/credit-summary-card";
+import { LowStockBanner } from "@/components/inventory/low-stock-banner";
 import { Money } from "@/components/money";
 import { StartSessionDialog } from "@/components/session/start-session-dialog";
 import { Badge } from "@/components/ui/badge";
@@ -140,6 +142,7 @@ export default function BoardPage() {
           </Link>
         }
       />
+      <LowStockBanner />
       {isPending ? (
         <PageSpinner />
       ) : error ? (
@@ -151,6 +154,10 @@ export default function BoardPage() {
           ))}
         </div>
       )}
+
+      <div className="mt-6 max-w-md">
+        <CreditSummaryCard compact />
+      </div>
 
       {!!reopened.data?.items.length && (
         <section className="mt-8" aria-label="Reopened bills">

@@ -28,28 +28,18 @@ const TABLE_TYPES: {
   minChargeMinutes: number;
 }[] = [
   { name: "Royal", ratePerHourRupees: 300, step: 1, mode: "up", minChargeMinutes: 1 }, // PLACEHOLDER
-  { name: "Medium", ratePerHourRupees: 200, step: 1, mode: "up", minChargeMinutes: 1 }, // PLACEHOLDER
+  { name: "Medium", ratePerHourRupees: 210, step: 1, mode: "up", minChargeMinutes: 1 }, // PLACEHOLDER
 ];
 
 const TABLES: { name: string; type: string }[] = [
-  { name: "Table 1", type: "Royal" },
+  { name: "Table 1", type: "Medium" },
   { name: "Table 2", type: "Royal" },
-  { name: "Table 3", type: "Medium" },
+  { name: "Table 3", type: "Royal" },
   { name: "Table 4", type: "Medium" },
 ];
 
 // name, category, unit, selling ₹, cost ₹ — PLACEHOLDER price list
-const PRODUCTS: [string, ProductCategory, string, number, number | null][] = [
-  ["Water 1 L", "water", "bottle", 20, 12],
-  ["Water 500 ml", "water", "bottle", 10, 6],
-  ["Cola 250 ml", "cold_drink", "can", 40, 28],
-  ["Lemon soda 250 ml", "cold_drink", "can", 40, 28],
-  ["Energy drink", "cold_drink", "can", 125, 95],
-  ["Cigarette (single)", "cigarette", "stick", 20, 15],
-  ["Cigarette (pack of 10)", "cigarette", "pack", 180, 150],
-  ["Chips", "other", "pack", 20, 14],
-  ["Chalk", "other", "pc", 30, 15],
-];
+const PRODUCTS: [string, ProductCategory, string, number, number | null][] = [];
 
 const url = process.env.DB_URL;
 if (!url) {

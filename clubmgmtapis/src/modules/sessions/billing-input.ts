@@ -28,12 +28,11 @@ export interface LoadedSession {
  * table type of the FINAL segment (current settings), rates from each segment's snapshot.
  */
 export async function loadSession(db: Executor, session: Session): Promise<LoadedSession> {
-  const [segments, items, customer, table] = await Promise.all([
-    sessionsRepo.segments(db, session.id),
-    sessionsRepo.items(db, session.id),
-    sessionsRepo.customerName(db, session.customerId),
-    catalogRepo.findTable(db, session.tableId),
-  ]);
+  // Sequential on purpose: `db` may be a transaction, and one connection runs one query at a time.
+  const segments = await sessionsRepo.segments(db, session.id);
+  const items = await sessionsRepo.items(db, session.id);
+  const customer = await sessionsRepo.customerName(db, session.customerId);
+  const table = await catalogRepo.findTable(db, session.tableId);
   const last = segments.at(-1);
   const type = last ? await catalogRepo.findTableType(db, last.tableTypeId) : undefined;
   const rounding: RoundingRule | null = type

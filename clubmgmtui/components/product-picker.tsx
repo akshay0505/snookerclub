@@ -4,6 +4,7 @@ import { Plus, Search, X } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import type { Product, ProductCategory } from "@/lib/types";
 import { Money } from "./money";
+import { StockHint, stockHintText } from "./stock-hint";
 import { CATEGORY_LABELS, ProductGrid } from "./product-grid";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -112,6 +113,8 @@ export function ProductPicker({
                       <span className="block truncate font-medium">{p.name}</span>
                       <span className="block text-xs text-muted-foreground">
                         {CATEGORY_LABELS[p.category]}
+                        {stockHintText(p) && " · "}
+                        <StockHint product={p} />
                       </span>
                     </span>
                     {!!counts?.[p.id] && (

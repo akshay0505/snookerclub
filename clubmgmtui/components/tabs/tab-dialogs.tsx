@@ -7,7 +7,7 @@ import { api } from "@/lib/api";
 import { itemsLabel } from "@/lib/utils";
 import { errorCode, errorText } from "@/lib/errors";
 import { useIdempotencyKey } from "@/lib/idempotency";
-import { keys, useBoard, useOpenTabs } from "@/lib/queries";
+import { keys, useBoard, useOpenTabs, useCreditInfo } from "@/lib/queries";
 import type { Bill, CounterTab } from "@/lib/types";
 import { CustomerPicker, type CustomerChoice } from "../customer-picker";
 import { formatPaise, Money } from "../money";
@@ -21,21 +21,22 @@ import { toast } from "../ui/toaster";
 export function NewTabDialog({
   items = [],
   initialName = "",
+  initialCustomer,
   onClose,
   onCreated,
 }: {
   items?: { productId: string; quantity: number }[];
   initialName?: string;
+  /** A customer already picked (e.g. on the counter), carried into the new tab. */
+  initialCustomer?: CustomerChoice;
   onClose: () => void;
   onCreated?: (tab: CounterTab) => void;
 }) {
   const qc = useQueryClient();
   const router = useRouter();
-  const [customer, setCustomer] = useState<CustomerChoice>({
-    customerId: null,
-    walkInName: initialName,
-    label: initialName,
-  });
+  const [customer, setCustomer] = useState<CustomerChoice>(
+    initialCustomer ?? { customerId: null, walkInName: initialName, label: initialName },
+  );
   const name = customer.customerId ? customer.label : customer.walkInName.trim();
   const create = useMutation({
     mutationFn: () =>
@@ -86,6 +87,7 @@ export function PayTabDialog({ tab, onClose }: { tab: CounterTab; onClose: () =>
   const qc = useQueryClient();
   const router = useRouter();
   const [pay, setPay] = useState<PaymentState>({ payments: [], remainingPaise: 0, valid: false });
+  const credit = useCreditInfo(tab.customerId);
   const onPay = useCallback((s: PaymentState) => setPay(s), []);
   const body = { version: tab.version, payments: pay.payments };
   const idem = useIdempotencyKey(body);
@@ -116,7 +118,12 @@ export function PayTabDialog({ tab, onClose }: { tab: CounterTab; onClose: () =>
             <span className="text-lg font-semibold">Total</span>
             <Money paise={tab.totalPaise} className="text-2xl font-bold" />
           </div>
-          <PaymentEntry key={tab.totalPaise} totalPaise={tab.totalPaise} onChange={onPay} />
+          <PaymentEntry
+            key={tab.totalPaise}
+            totalPaise={tab.totalPaise}
+            onChange={onPay}
+            credit={credit}
+          />
           {close.error && (
             <p className="text-sm text-destructive" role="alert">
               {errorText(close.error)}

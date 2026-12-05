@@ -15,6 +15,7 @@ export function createSettingsService(deps: { db: Db }) {
         timezone?: string;
         businessDayCutoffHour?: number;
         billPrefix?: string;
+        allowNegativeStock?: boolean;
       },
       actor: Actor & { userId: string },
     ) {

@@ -237,3 +237,41 @@ describe("client helper", () => {
     expect((await c.get("/api/v1/auth/me")).status).toBe(200);
   });
 });
+
+describe("cross-site cookie mode", () => {
+  it("with COOKIE_SAMESITE=none, login and logout use SameSite=None; Secure; Partitioned", async () => {
+    const { buildApp } = await import("../../src/app.js");
+    const { createLogger } = await import("../../src/lib/logger.js");
+    const app = buildApp({
+      config: { ...ctx.config, COOKIE_SAMESITE: "none", COOKIE_SECURE: true },
+      db: ctx.db,
+      logger: createLogger("silent"),
+    });
+    await createUser(ctx, { username: "ravi" });
+    const res = await request(app)
+      .post("/api/v1/auth/login")
+      .set(WEB_HEADERS)
+      .send({ username: "ravi", password: PASSWORD });
+    expect(res.status).toBe(200);
+    const c = cookiesOf(res);
+    for (const name of ["sc_at", "sc_rt"]) {
+      expect(c[name]!.attrs).toContain("samesite=none");
+      expect(c[name]!.attrs).toContain("secure");
+      expect(c[name]!.attrs).toContain("partitioned");
+      expect(c[name]!.attrs).toContain("httponly");
+    }
+    const out = await request(app)
+      .post("/api/v1/auth/logout")
+      .set(WEB_HEADERS)
+      .set("Cookie", `sc_rt=${c.sc_rt!.value}`);
+    const cleared = cookiesOf(out);
+    expect(cleared.sc_at!.attrs).toContain("samesite=none");
+    expect(cleared.sc_at!.attrs).toContain("partitioned");
+    // The CSRF checks still apply: a foreign origin cannot log in even with cross-site cookies on.
+    const evil = await request(app)
+      .post("/api/v1/auth/login")
+      .set({ Origin: "https://evil.example", "X-Requested-With": "snooker-web" })
+      .send({ username: "ravi", password: PASSWORD });
+    expect(evil.status).toBe(403);
+  });
+});

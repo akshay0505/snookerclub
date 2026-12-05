@@ -24,6 +24,7 @@ const patchBody = z
       .trim()
       .regex(/^[A-Z0-9]{1,6}$/, "1 to 6 capital letters or digits")
       .optional(),
+    allowNegativeStock: z.boolean().optional(),
   })
   .strict()
   .refine((v) => Object.keys(v).length > 0, "Nothing to update");

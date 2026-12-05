@@ -3,8 +3,9 @@
 import { useMutation } from "@tanstack/react-query";
 import { Search, UserPlus, X } from "lucide-react";
 import { useState } from "react";
-import { api } from "@/lib/api";
-import { errorText } from "@/lib/errors";
+import { formatPaise } from "@snooker/billing-engine";
+import { api, ApiError } from "@/lib/api";
+import { errorCode, errorText } from "@/lib/errors";
 import { useCustomerSearch } from "@/lib/queries";
 import type { Customer } from "@/lib/types";
 import { Button } from "./ui/button";
@@ -31,10 +32,10 @@ export function CustomerPicker({
   const { data: results } = useCustomerSearch(value.customerId ? "" : q);
 
   const create = useMutation({
-    mutationFn: () =>
+    mutationFn: (ignoreDuplicates: boolean) =>
       api<{ customer: Customer }>("/customers", {
         method: "POST",
-        body: { name: q.trim(), phone: phone.trim() || null },
+        body: { name: q.trim(), phone: phone.trim() || null, ignoreDuplicates },
       }),
     onSuccess: ({ customer }) => {
       onChange({ customerId: customer.id, walkInName: "", label: customer.name });
@@ -42,6 +43,18 @@ export function CustomerPicker({
       setPhone("");
     },
   });
+
+  const matches =
+    create.error instanceof ApiError && Array.isArray(create.error.details.matches)
+      ? (
+          create.error.details.matches as {
+            id: string;
+            name: string;
+            phone: string | null;
+            isActive: boolean;
+          }[]
+        ).filter((c) => c.isActive)
+      : [];
 
   if (value.customerId) {
     return (
@@ -89,7 +102,14 @@ export function CustomerPicker({
                 onClick={() => onChange({ customerId: c.id, walkInName: "", label: c.name })}
               >
                 <span className="font-medium">{c.name}</span>
-                <span className="text-muted-foreground">{c.phone ?? ""}</span>
+                <span className="text-right text-muted-foreground">
+                  {c.phone ?? ""}
+                  {!!c.duePaise && (
+                    <span className="block text-xs font-semibold text-warning">
+                      owes {formatPaise(c.duePaise)}
+                    </span>
+                  )}
+                </span>
               </button>
             </li>
           ))}
@@ -117,14 +137,38 @@ export function CustomerPicker({
             placeholder="10-digit mobile"
           />
           {create.error && <p className="text-sm text-destructive">{errorText(create.error)}</p>}
+          {matches.length > 0 && (
+            <ul className="grid gap-1" aria-label="Possible duplicates">
+              {matches.map((c) => (
+                <li key={c.id}>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="w-full justify-between"
+                    onClick={() => {
+                      onChange({ customerId: c.id, walkInName: "", label: c.name });
+                      setAdding(false);
+                      create.reset();
+                    }}
+                  >
+                    <span>Use {c.name}</span>
+                    <span className="text-muted-foreground">{c.phone ?? ""}</span>
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          )}
           <div className="flex gap-2">
             <Button
               type="button"
               size="sm"
               loading={create.isPending}
-              onClick={() => create.mutate()}
+              onClick={() => create.mutate(errorCode(create.error) === "POSSIBLE_DUPLICATE")}
             >
-              Save customer
+              {errorCode(create.error) === "POSSIBLE_DUPLICATE"
+                ? "Create a new one anyway"
+                : "Save customer"}
             </Button>
             <Button type="button" size="sm" variant="ghost" onClick={() => setAdding(false)}>
               Cancel

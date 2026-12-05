@@ -15,7 +15,9 @@
     "test": "pnpm -r test",
     "build": "pnpm -r build",
     "format": "prettier --write .",
-    "format:check": "prettier --check ."
+    "format:check": "prettier --check .",
+    "docker:api": "docker build -f clubmgmtapis/Dockerfile -t clubmgmtbackendapi .",
+    "docker:api:amd64": "docker build --platform linux/amd64 -f clubmgmtapis/Dockerfile -t clubmgmtbackendapi ."
   },
   "devDependencies": {
     "prettier": "^3.6.2"

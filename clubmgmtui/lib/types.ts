@@ -26,6 +26,7 @@ export interface ClubSettings {
   timezone: string;
   businessDayCutoffHour: number;
   billPrefix: string;
+  allowNegativeStock: boolean;
   updatedAt: string;
 }
 
@@ -83,12 +84,94 @@ export interface Product {
   costPricePaise?: number | null;
   isActive: boolean;
   sortOrder: number;
+  trackStock: boolean;
+  /** Units on the shelf; null when stock is not tracked. Can be negative. */
+  availableQuantity: number | null;
+  stockStatus: StockStatus;
+  /** Admin only. */
+  unitsPerBox?: number;
+  lowStockLevel?: number;
+}
+
+export type StockStatus = "ok" | "low" | "out" | "untracked";
+
+export interface InventoryItem {
+  id: string;
+  name: string;
+  category: ProductCategory;
+  unitLabel: string;
+  isActive: boolean;
+  trackStock: boolean;
+  unitsPerBox: number;
+  lowStockLevel: number;
+  costPricePaise: number | null;
+  sellingPricePaise: number;
+  quantity: number;
+  status: StockStatus;
+  lastPurchase: {
+    purchasedOn: string;
+    boxes: number;
+    totalUnits: number;
+    costPerBoxPaise: number;
+  } | null;
+}
+
+export interface StockMovement {
+  id: number;
+  quantityDelta: number;
+  reason: "opening" | "purchase" | "sale" | "sale_reversal" | "adjustment";
+  refType: string | null;
+  refId: string | null;
+  note: string | null;
+  balanceAfter: number;
+  createdAt: string;
+  createdByName: string | null;
 }
 
 export interface Customer {
   id: string;
   name: string;
   phone: string | null;
+  notes?: string | null;
+  /** Null = no limit. */
+  creditLimitPaise?: number | null;
+  isActive?: boolean;
+  /** What the customer owes the club. */
+  duePaise?: number;
+  createdAt?: string;
+}
+
+/** A saved customer's position, for offering credit in the pay step. */
+export interface CreditInfo {
+  customerId: string;
+  customerName: string;
+  duePaise: number;
+  limitPaise: number | null;
+}
+
+export type CreditEntryType =
+  "opening" | "charge" | "payment" | "adjustment" | "writeoff" | "reversal";
+
+export interface CreditEntry {
+  id: number;
+  entryType: CreditEntryType;
+  deltaPaise: number;
+  amountPaise: number;
+  balanceAfterPaise: number;
+  billId: string | null;
+  billNumber: string | null;
+  method: "cash" | "upi" | null;
+  reference: string | null;
+  reason: string | null;
+  businessDate: string;
+  createdAt: string;
+  createdByName: string | null;
+}
+
+export interface CreditSummary {
+  totalDuePaise: number;
+  customersWithDues: number;
+  topDebtors: { id: string; name: string; phone: string | null; duePaise: number }[];
 }
 
 export interface Segment {
@@ -190,7 +273,7 @@ export interface BoardTable {
   } | null;
 }
 
-export type PaymentMethod = "cash" | "upi";
+export type PaymentMethod = "cash" | "upi" | "credit";
 export interface PaymentInput {
   method: PaymentMethod;
   amountPaise: number;
@@ -250,6 +333,7 @@ export interface BillList {
     totalPaise: number;
     cashPaise: number;
     upiPaise: number;
+    creditPaise: number;
   };
   items: BillListItem[];
 }

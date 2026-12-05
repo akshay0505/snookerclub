@@ -9,6 +9,7 @@ import {
   jsonb,
   pgSequence,
   pgTable,
+  pgView,
   primaryKey,
   smallint,
   text,
@@ -79,6 +80,8 @@ export const clubSettings = pgTable(
     timezone: text("timezone").notNull().default("Asia/Kolkata"),
     businessDayCutoffHour: smallint("business_day_cutoff_hour").notNull().default(6),
     billPrefix: text("bill_prefix").notNull().default("SC"),
+    /** When false, a sale that would take stock below zero is refused. */
+    allowNegativeStock: boolean("allow_negative_stock").notNull().default(true),
     updatedBy: uuid("updated_by").references(() => users.id),
     ...timestamps,
   },
@@ -183,11 +186,19 @@ export const products = pgTable(
     costPricePaise: integer("cost_price_paise"),
     isActive: boolean("is_active").notNull().default(true),
     sortOrder: integer("sort_order").notNull().default(0),
+    /** Bought in boxes of this many selling units. */
+    unitsPerBox: integer("units_per_box").notNull().default(1),
+    /** Low when stock is at or below this many units. */
+    lowStockLevel: integer("low_stock_level").notNull().default(0),
+    /** False for things that have no shelf stock (services, specials). */
+    trackStock: boolean("track_stock").notNull().default(true),
     createdBy: uuid("created_by").references(() => users.id),
     ...timestamps,
   },
   (t) => [
     uniqueIndex("products_name_lower_uq").on(sql`lower(${t.name})`),
+    check("products_units_per_box_ck", sql`${t.unitsPerBox} > 0`),
+    check("products_low_stock_ck", sql`${t.lowStockLevel} >= 0`),
     check(
       "products_category_ck",
       sql`${t.category} in ('cigarette', 'cold_drink', 'water', 'other')`,
@@ -205,6 +216,10 @@ export const customers = pgTable(
     id: uuid("id").primaryKey().defaultRandom(),
     name: text("name").notNull(),
     phone: text("phone"),
+    /** Null = no limit. */
+    creditLimitPaise: integer("credit_limit_paise"),
+    notes: text("notes"),
+    isActive: boolean("is_active").notNull().default(true),
     createdBy: uuid("created_by").references(() => users.id),
     ...timestamps,
   },
@@ -212,6 +227,10 @@ export const customers = pgTable(
     uniqueIndex("customers_phone_uq")
       .on(t.phone)
       .where(sql`${t.phone} is not null`),
+    check(
+      "customers_credit_limit_ck",
+      sql`${t.creditLimitPaise} is null or ${t.creditLimitPaise} >= 0`,
+    ),
     index("customers_name_lower_idx").on(sql`lower(${t.name})`),
   ],
 );
@@ -435,7 +454,145 @@ export const counterOrderItems = pgTable(
   ],
 );
 
-export const PAYMENT_METHODS = ["cash", "upi"] as const;
+// ---------------------------------------------------------------- Phase 2: inventory
+
+export const stockPurchases = pgTable(
+  "stock_purchases",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    productId: uuid("product_id")
+      .notNull()
+      .references(() => products.id),
+    purchasedOn: date("purchased_on", { mode: "string" }).notNull(),
+    boxes: integer("boxes").notNull(),
+    unitsPerBoxAtPurchase: integer("units_per_box_at_purchase").notNull(),
+    costPerBoxPaise: integer("cost_per_box_paise").notNull(),
+    totalUnits: integer("total_units").notNull(),
+    supplierNote: text("supplier_note"),
+    createdBy: uuid("created_by").references(() => users.id),
+    ...timestamps,
+  },
+  (t) => [
+    index("stock_purchases_product_idx").on(t.productId, t.purchasedOn),
+    check("stock_purchases_boxes_ck", sql`${t.boxes} > 0`),
+    check(
+      "stock_purchases_units_ck",
+      sql`${t.unitsPerBoxAtPurchase} > 0 and ${t.totalUnits} = ${t.boxes} * ${t.unitsPerBoxAtPurchase}`,
+    ),
+    check("stock_purchases_cost_ck", sql`${t.costPerBoxPaise} >= 0`),
+  ],
+);
+
+export const STOCK_REASONS = [
+  "opening",
+  "purchase",
+  "sale",
+  "sale_reversal",
+  "adjustment",
+] as const;
+export type StockReason = (typeof STOCK_REASONS)[number];
+export const STOCK_REF_TYPES = [
+  "session_item",
+  "tab_item",
+  "bill",
+  "purchase",
+  "adjustment",
+  "opening",
+] as const;
+export type StockRefType = (typeof STOCK_REF_TYPES)[number];
+
+/** Append-only. Current stock = sum(quantity_delta) per product (see the product_stock view). */
+export const stockMovements = pgTable(
+  "stock_movements",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    productId: uuid("product_id")
+      .notNull()
+      .references(() => products.id),
+    quantityDelta: integer("quantity_delta").notNull(),
+    reason: text("reason").$type<StockReason>().notNull(),
+    refType: text("ref_type").$type<StockRefType>(),
+    refId: text("ref_id"),
+    note: text("note"),
+    createdBy: uuid("created_by").references(() => users.id),
+    ...timestamps,
+  },
+  (t) => [
+    index("stock_movements_product_idx").on(t.productId, t.createdAt),
+    index("stock_movements_ref_idx").on(t.refType, t.refId),
+    check("stock_movements_nonzero_ck", sql`${t.quantityDelta} <> 0`),
+    check(
+      "stock_movements_reason_ck",
+      sql`${t.reason} in ('opening', 'purchase', 'sale', 'sale_reversal', 'adjustment')`,
+    ),
+  ],
+);
+
+/** Created by migration 0003 as a plain view: product_id, quantity. */
+export const productStock = pgView("product_stock", {
+  productId: uuid("product_id").notNull(),
+  quantity: integer("quantity").notNull(),
+}).existing();
+
+// ---------------------------------------------------------------- Phase 3: credit (pay later)
+
+export const CREDIT_ENTRY_TYPES = [
+  "opening",
+  "charge",
+  "payment",
+  "adjustment",
+  "writeoff",
+  "reversal",
+] as const;
+export type CreditEntryType = (typeof CREDIT_ENTRY_TYPES)[number];
+
+/**
+ * Append-only. `delta_paise` is the signed effect on the amount the customer owes:
+ * opening and charge raise it; payment, write-off and reversal lower it; an adjustment
+ * can go either way. Amount due = sum(delta_paise) (see the customer_balance view).
+ */
+export const creditLedger = pgTable(
+  "credit_ledger",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    customerId: uuid("customer_id")
+      .notNull()
+      .references(() => customers.id),
+    entryType: text("entry_type").$type<CreditEntryType>().notNull(),
+    deltaPaise: integer("delta_paise").notNull(),
+    billId: uuid("bill_id").references((): AnyPgColumn => bills.id),
+    /** cash or upi, for settlements. */
+    method: text("method").$type<"cash" | "upi">(),
+    reference: text("reference"),
+    reason: text("reason"),
+    businessDate: date("business_date", { mode: "string" }).notNull(),
+    createdBy: uuid("created_by").references(() => users.id),
+    ...timestamps,
+  },
+  (t) => [
+    index("credit_ledger_customer_idx").on(t.customerId, t.createdAt),
+    index("credit_ledger_business_date_idx").on(t.businessDate),
+    index("credit_ledger_bill_idx").on(t.billId),
+    check(
+      "credit_ledger_type_ck",
+      sql`${t.entryType} in ('opening', 'charge', 'payment', 'adjustment', 'writeoff', 'reversal')`,
+    ),
+    check(
+      "credit_ledger_sign_ck",
+      sql`(${t.entryType} in ('opening', 'charge') and ${t.deltaPaise} > 0) or (${t.entryType} in ('payment', 'writeoff', 'reversal') and ${t.deltaPaise} < 0) or (${t.entryType} = 'adjustment' and ${t.deltaPaise} <> 0)`,
+    ),
+    check("credit_ledger_method_ck", sql`${t.method} is null or ${t.method} in ('cash', 'upi')`),
+  ],
+);
+
+/** Created by migration 0004 as a plain view: customer_id, due_paise. */
+export const customerBalance = pgView("customer_balance", {
+  customerId: uuid("customer_id").notNull(),
+  duePaise: integer("due_paise").notNull(),
+}).existing();
+
+export const PAYMENT_METHODS = ["cash", "upi", "credit"] as const;
+export const SETTLEMENT_METHODS = ["cash", "upi"] as const;
 export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
 
 export const payments = pgTable(
@@ -457,7 +614,7 @@ export const payments = pgTable(
   (t) => [
     index("payments_bill_idx").on(t.billId),
     check("payments_positive_ck", sql`${t.amountPaise} > 0`),
-    check("payments_method_ck", sql`${t.method} in ('cash', 'upi')`),
+    check("payments_method_ck", sql`${t.method} in ('cash', 'upi', 'credit')`),
   ],
 );
 
@@ -498,3 +655,6 @@ export type BillLineRow = typeof billLines.$inferSelect;
 export type Payment = typeof payments.$inferSelect;
 export type CounterOrder = typeof counterOrders.$inferSelect;
 export type CounterOrderItem = typeof counterOrderItems.$inferSelect;
+export type StockPurchase = typeof stockPurchases.$inferSelect;
+export type StockMovement = typeof stockMovements.$inferSelect;
+export type CreditEntry = typeof creditLedger.$inferSelect;

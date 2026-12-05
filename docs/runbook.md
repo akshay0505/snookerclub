@@ -20,6 +20,7 @@ Hosts are not chosen yet (Phase 0 milestone 0.5). Steps marked **[host]** need f
 | `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET` | Two different random values, 32+ characters. `node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"` |
 | `WEB_ORIGINS` | Exact web origin, e.g. `https://app.<domain>`. No wildcards |
 | `COOKIE_SECURE` | `true` (the API refuses to start in production otherwise) |
+| `COOKIE_SAMESITE` | `lax` when web and API share a site (recommended). `none` when the browser calls the API on a different site, such as the Cloud Run `*.run.app` URL; then test login on an iPhone, since Safari may block cross-site cookies |
 | `TRUST_PROXY` | `1` behind the host's load balancer |
 | `ACCESS_TOKEN_TTL_MIN`, `REFRESH_TOKEN_TTL_DAYS` | Defaults 15 and 7 |
 | `LOG_LEVEL` | `info` |
@@ -76,6 +77,20 @@ pnpm dlx wrangler@4 pages deploy clubmgmtui/out --project-name <project> --branc
 `node dist/scripts/seed.js` adds table types, rates, the four tables and the product list. It skips anything that
 already exists by name, so it is safe to rerun. **Edit the values in `clubmgmtapis/scripts/seed.ts` to the club's real
 rates, rounding and prices first** — the checked-in values are placeholders.
+
+### Releasing inventory (v0.3) on a live club
+
+Migration `0003` adds the stock tables; until stock is counted every product shows as out of stock.
+On release day: do a physical count, then Inventory → **Stock count** and type every product's count.
+Note the time. Sales made before this have no stock movements and are never back-filled.
+
+### Releasing credit (v0.4): opening balances
+
+Migration `0004` adds the credit ledger. Before the pilot, export the "who owes what" sheet from
+Excel as CSV with columns `name, phone, amount` (phone optional, amount in rupees). Then
+Customers → **Import balances** → *Check (dry run)*, fix any problem rows in the file, and import.
+Compare the total shown with the Excel total, and keep the CSV as evidence for any later dispute.
+Each customer can receive only one opening balance; corrections after that are admin adjustments.
 
 ### First admin on a new environment
 

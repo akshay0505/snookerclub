@@ -18,7 +18,15 @@ import { catalogRepo } from "../catalog/catalog.repo.js";
 import { customersRepo } from "../customers/customers.js";
 import { assertEditable as assertSessionEditable } from "../sessions/sessions.service.js";
 import { sessionsRepo } from "../sessions/sessions.repo.js";
+import { deductStock, moveStockRef, reverseStock, type SaleLine } from "../stock/ledger.js";
 import { counterTabsRepo } from "./counter-tabs.repo.js";
+
+const tabItemSale = (i: { id: string; productId: string; quantity: number }): SaleLine => ({
+  productId: i.productId,
+  quantity: i.quantity,
+  refType: "tab_item",
+  refId: i.id,
+});
 
 type ItemRows = Awaited<ReturnType<typeof counterTabsRepo.items>>;
 
@@ -165,7 +173,8 @@ export function createCounterTabsService(deps: { db: Db; now: () => Date }) {
         let name = v.customerName?.trim() || null;
         if (v.customerId) {
           const c = await customersRepo.findById(tx, v.customerId);
-          if (!c) throw unprocessable("UNKNOWN_CUSTOMER", "Customer not found");
+          if (!c?.isActive)
+            throw unprocessable("UNKNOWN_CUSTOMER", "Customer not found or no longer active");
           name = c.name;
         }
         if (!name)
@@ -179,10 +188,11 @@ export function createCounterTabsService(deps: { db: Db; now: () => Date }) {
           customerName: name,
           createdBy: actor.userId,
         });
-        await counterTabsRepo.insertItems(
+        const inserted = await counterTabsRepo.insertItems(
           tx,
           rows.map((r) => ({ ...r, orderId: o.id, addedBy: actor.userId })),
         );
+        await deductStock(tx, inserted.map(tabItemSale), actor.userId);
         await writeAudit(tx, {
           userId: actor.userId,
           requestId: actor.requestId,
@@ -203,7 +213,10 @@ export function createCounterTabsService(deps: { db: Db; now: () => Date }) {
       return mutate(id, actor, role, "counter_tab.item_add", async (tx, o) => {
         assertOpen(o);
         const [row] = await priced(tx, [v]);
-        await counterTabsRepo.insertItems(tx, [{ ...row!, orderId: o.id, addedBy: actor.userId }]);
+        const inserted = await counterTabsRepo.insertItems(tx, [
+          { ...row!, orderId: o.id, addedBy: actor.userId },
+        ]);
+        await deductStock(tx, inserted.map(tabItemSale), actor.userId);
         await counterTabsRepo.update(tx, o.id, {});
         return {
           after: {
@@ -221,6 +234,7 @@ export function createCounterTabsService(deps: { db: Db; now: () => Date }) {
         const item = await counterTabsRepo.findItem(tx, o.id, itemId);
         if (!item) throw notFound("Item");
         await counterTabsRepo.deleteItem(tx, item.id);
+        await reverseStock(tx, "tab_item", item.id, actor.userId, "item removed");
         await counterTabsRepo.update(tx, o.id, {});
         return {
           before: {
@@ -245,6 +259,9 @@ export function createCounterTabsService(deps: { db: Db; now: () => Date }) {
             );
           if (!v.reason || v.reason.trim().length < 3)
             throw unprocessable("REASON_REQUIRED", "Please give a reason");
+        }
+        for (const { item } of items) {
+          await reverseStock(tx, "tab_item", item.id, actor.userId, "tab cancelled");
         }
         await counterTabsRepo.update(tx, o.id, {
           status: "void",
@@ -282,7 +299,7 @@ export function createCounterTabsService(deps: { db: Db; now: () => Date }) {
         if (!items.length) throw unprocessable("EMPTY_TAB", "This tab has no items to move");
 
         for (const { item } of items) {
-          await sessionsRepo.insertItem(tx, {
+          const moved = await sessionsRepo.insertItem(tx, {
             sessionId: s.id,
             productId: item.productId,
             productName: item.productName,
@@ -293,6 +310,13 @@ export function createCounterTabsService(deps: { db: Db; now: () => Date }) {
             addedAt: item.addedAt,
             sourceCounterOrderId: o.id,
           });
+          // Already deducted when it went on the tab: re-point the sale, stock is unchanged.
+          await moveStockRef(
+            tx,
+            { refType: "tab_item", refId: item.id },
+            { refType: "session_item", refId: moved.id },
+            actor.userId,
+          );
         }
         if (!s.customerId && !s.walkInName && !o.customerId) {
           await sessionsRepo.update(tx, s.id, { walkInName: o.customerName });

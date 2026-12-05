@@ -9,7 +9,7 @@ import { useMe } from "@/lib/auth";
 import { errorCode, errorText } from "@/lib/errors";
 import { useIdempotencyKey } from "@/lib/idempotency";
 import { keys } from "@/lib/queries";
-import type { Bill, BillEstimate } from "@/lib/types";
+import type { Bill, BillEstimate, CreditInfo } from "@/lib/types";
 import { BillLines } from "../bill-lines";
 import { Money } from "../money";
 import { PaymentEntry, type PaymentState } from "../payment-entry";
@@ -22,7 +22,14 @@ import { Select } from "../ui/select";
 import { PageSpinner } from "../ui/spinner";
 import { toast } from "../ui/toaster";
 
-type Preview = { serverNow: string; version: number; customerName: string; preview: BillEstimate };
+type Preview = {
+  serverNow: string;
+  version: number;
+  customerName: string;
+  /** Present only for a saved customer: credit is offered then. */
+  credit: CreditInfo | null;
+  preview: BillEstimate;
+};
 
 /** Admin-only adjustment controls. Workers never see them (and the API refuses them anyway). */
 function AdjustmentFields({
@@ -148,7 +155,12 @@ export function CloseDialog({ sessionId, onClose }: { sessionId: string; onClose
               <Money paise={p.totalPaise} className="text-2xl font-bold" />
             </div>
             {me?.role === "admin" && <AdjustmentFields onChange={setAdjustment} />}
-            <PaymentEntry key={p.totalPaise} totalPaise={p.totalPaise} onChange={onPay} />
+            <PaymentEntry
+              key={p.totalPaise}
+              totalPaise={p.totalPaise}
+              onChange={onPay}
+              credit={preview.data?.credit}
+            />
             {close.error && (
               <p className="text-sm text-destructive" role="alert">
                 {errorText(close.error)}

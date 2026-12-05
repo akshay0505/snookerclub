@@ -55,11 +55,12 @@ export default function BillsPage() {
         <p className="text-destructive">{errorText(error)}</p>
       ) : (
         <>
-          <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-5">
             {[
               { label: "Total", paise: data.summary.totalPaise, strong: true },
               { label: "Cash", paise: data.summary.cashPaise },
               { label: "UPI", paise: data.summary.upiPaise },
+              { label: "On credit", paise: data.summary.creditPaise ?? 0 },
             ].map((s) => (
               <Card key={s.label} className="p-3">
                 <p className="text-xs text-muted-foreground">{s.label}</p>

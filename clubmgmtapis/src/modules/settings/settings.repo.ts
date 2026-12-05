@@ -16,7 +16,10 @@ export const settingsRepo = {
   async update(
     db: Executor,
     values: Partial<
-      Pick<ClubSettings, "clubName" | "timezone" | "businessDayCutoffHour" | "billPrefix">
+      Pick<
+        ClubSettings,
+        "clubName" | "timezone" | "businessDayCutoffHour" | "billPrefix" | "allowNegativeStock"
+      >
     >,
     updatedBy: string,
   ): Promise<ClubSettings> {
@@ -35,6 +38,7 @@ export function publicSettings(s: ClubSettings) {
     timezone: s.timezone,
     businessDayCutoffHour: s.businessDayCutoffHour,
     billPrefix: s.billPrefix,
+    allowNegativeStock: s.allowNegativeStock,
     updatedAt: s.updatedAt.toISOString(),
   };
 }

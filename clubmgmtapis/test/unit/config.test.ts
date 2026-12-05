@@ -25,6 +25,15 @@ describe("config", () => {
     );
   });
 
+  it("cross-site cookies (SameSite=None) are allowed only with Secure", () => {
+    expect(loadConfig(good).COOKIE_SAMESITE).toBe("lax");
+    expect(loadConfig({ ...good, COOKIE_SAMESITE: "none" }).COOKIE_SAMESITE).toBe("none");
+    expect(() => loadConfig({ ...good, COOKIE_SAMESITE: "none", COOKIE_SECURE: "false" })).toThrow(
+      /COOKIE_SAMESITE/,
+    );
+    expect(() => loadConfig({ ...good, COOKIE_SAMESITE: "strict" })).toThrow(ConfigError);
+  });
+
   it("refuses wildcard origins and insecure production settings", () => {
     expect(() => loadConfig({ ...good, WEB_ORIGINS: "*" })).toThrow(ConfigError);
     expect(() => loadConfig({ ...good, NODE_ENV: "production", COOKIE_SECURE: "false" })).toThrow(
