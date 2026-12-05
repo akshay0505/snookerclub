@@ -1,0 +1,7 @@
+node_modules
+pnpm-lock.yaml
+**/out
+**/.next
+**/dist
+clubmgmtapis/drizzle/meta
+docs

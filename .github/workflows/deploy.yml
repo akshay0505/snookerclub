@@ -1,0 +1,76 @@
+name: Deploy
+
+# develop -> staging, main -> production.
+# Order is fixed: database migration -> API -> web (docs/00 section 9).
+#
+# Disabled until the hosts are chosen (Milestone 0.5). To enable:
+#   1. Create GitHub environments "staging" and "production".
+#   2. Add the secrets and variables listed in docs/runbook.md to each environment.
+#   3. Fill in the "Deploy API" step for the chosen container host.
+#   4. Set repository variable DEPLOY_ENABLED=true.
+
+on:
+  push:
+    branches: [develop, main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: vars.DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: ${{ github.ref_name == 'main' && 'production' || 'staging' }}
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}/api:${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build and push API image
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker build -f clubmgmtapis/Dockerfile -t "$IMAGE" .
+          docker push "$IMAGE"
+
+      - name: Run database migrations (release step)
+        run: docker run --rm -e DB_URL="${{ secrets.DB_URL }}" "$IMAGE" node dist/scripts/migrate.js
+
+      - name: Deploy API
+        run: |
+          echo "TODO: deploy $IMAGE to the chosen host (Fly.io / Railway / Render / VPS)."
+          echo "See docs/runbook.md, section 'Deploy'."
+          exit 1
+
+      - name: Wait for API health
+        run: |
+          for i in $(seq 1 30); do
+            curl -fsS "${{ vars.API_BASE_URL }}/readyz" && exit 0
+            sleep 5
+          done
+          exit 1
+
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+
+      - name: Build web
+        run: pnpm --filter clubmgmtui build
+        env:
+          NEXT_PUBLIC_API_BASE_URL: ${{ vars.API_BASE_URL }}
+
+      - name: Deploy web to Cloudflare Pages
+        run: >-
+          pnpm dlx wrangler@4 pages deploy clubmgmtui/out
+          --project-name "${{ vars.CF_PAGES_PROJECT }}" --branch "${{ github.ref_name }}"
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [develop, main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: snooker
+          POSTGRES_PASSWORD: snooker
+          POSTGRES_DB: snooker_test
+        ports: ["5433:5432"]
+        options: >-
+          --health-cmd "pg_isready -U snooker" --health-interval 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm format:check
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - name: API tests (unit + integration on real Postgres)
+        run: pnpm --filter clubmgmtapis test
+      - name: Web build (static export)
+        run: pnpm --filter clubmgmtui build
+        env:
+          NEXT_PUBLIC_API_BASE_URL: http://localhost:4000
+      - name: End-to-end tests
+        run: |
+          pnpm --filter clubmgmtui exec playwright install --with-deps chromium
+          pnpm --filter clubmgmtui test:e2e
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report
+          path: clubmgmtui/playwright-report
+          retention-days: 7
+      - name: API image builds
+        run: docker build -f clubmgmtapis/Dockerfile -t snooker-api:ci .

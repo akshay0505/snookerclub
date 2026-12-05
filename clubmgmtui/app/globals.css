@@ -1,0 +1,96 @@
+@import "tailwindcss";
+
+/* Design tokens. Components use these via Tailwind (bg-primary, text-muted-foreground, ...). */
+:root {
+  --background: #f6f8f7;
+  --foreground: #12201a;
+  --card: #ffffff;
+  --card-foreground: #12201a;
+  --muted: #eef2f0;
+  --muted-foreground: #5b6b64;
+  --border: #dce4e0;
+  --input: #cfd9d4;
+  --primary: #00965f;
+  --primary-hover: #007f50;
+  --primary-foreground: #ffffff;
+  --accent: #e3f6ee;
+  --accent-foreground: #00663f;
+  --destructive: #c62f2f;
+  --destructive-foreground: #ffffff;
+  --warning: #9a6a00;
+  --ring: #10b981;
+  --radius: 0.75rem;
+  --header: #0f1f19;
+  --header-foreground: #f1f7f4;
+  --header-muted: #1d3229;
+  --header-border: #0a1611;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #0b1210;
+    --foreground: #e6efeb;
+    --card: #121b18;
+    --card-foreground: #e6efeb;
+    --muted: #19241f;
+    --muted-foreground: #93a59d;
+    --border: #24332d;
+    --input: #2d3f37;
+    --primary: #10b97a;
+    --primary-hover: #0ea36c;
+    --primary-foreground: #03130c;
+    --accent: #12302a;
+    --accent-foreground: #6ee7b7;
+    --destructive: #ef5350;
+    --destructive-foreground: #ffffff;
+    --warning: #f5b740;
+    --ring: #34d399;
+    --header: #050a08;
+    --header-foreground: #e6efeb;
+    --header-muted: #14201b;
+    --header-border: #1a2722;
+  }
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-warning: var(--warning);
+  --color-ring: var(--ring);
+  --color-header: var(--header);
+  --color-header-foreground: var(--header-foreground);
+  --color-header-muted: var(--header-muted);
+  --color-header-border: var(--header-border);
+  --radius-lg: var(--radius);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-sm: calc(var(--radius) - 4px);
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
+}
+
+@layer base {
+  * {
+    border-color: var(--border);
+  }
+  html {
+    -webkit-tap-highlight-color: transparent;
+  }
+  body {
+    background: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans), system-ui, sans-serif;
+  }
+}

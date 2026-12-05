@@ -1,0 +1,20 @@
+# Local development Postgres. Not used in staging or production.
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: snooker
+      POSTGRES_PASSWORD: snooker
+      POSTGRES_DB: snooker
+    ports:
+      - "5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./scripts/init-test-db.sql:/docker-entrypoint-initdb.d/init-test-db.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U snooker"]
+      interval: 3s
+      retries: 20
+
+volumes:
+  pgdata:

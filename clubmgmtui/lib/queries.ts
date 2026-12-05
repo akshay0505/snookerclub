@@ -1,0 +1,107 @@
+"use client";
+
+import { useQuery } from "@tanstack/react-query";
+import { api } from "./api";
+import type {
+  BoardTable,
+  CounterTab,
+  Customer,
+  Product,
+  SessionDetail,
+  SnookerTable,
+  TableType,
+} from "./types";
+
+export const keys = {
+  board: ["board"] as const,
+  session: (id: string) => ["session", id] as const,
+  reopened: ["sessions", "reopened"] as const,
+  products: (all = false) => ["products", { all }] as const,
+  tables: (all = false) => ["tables", { all }] as const,
+  tableTypes: ["table-types"] as const,
+  bills: (date?: string) => ["bills", date ?? "today"] as const,
+  bill: (id: string) => ["bill", id] as const,
+  customers: (q: string) => ["customers", q] as const,
+  tabs: ["counter-tabs"] as const,
+  tab: (id: string) => ["counter-tab", id] as const,
+};
+
+/** Board and open sessions poll every 12 s; TanStack pauses polling while the tab is hidden. */
+export const POLL_MS = 12_000;
+
+export function useBoard() {
+  return useQuery({
+    queryKey: keys.board,
+    queryFn: () => api<{ serverNow: string; tables: BoardTable[] }>("/board"),
+    refetchInterval: POLL_MS,
+  });
+}
+
+export function useSession(id: string | null) {
+  return useQuery({
+    queryKey: keys.session(id ?? ""),
+    queryFn: () => api<{ serverNow: string; session: SessionDetail }>(`/sessions/${id}`),
+    enabled: !!id,
+    refetchInterval: POLL_MS,
+  });
+}
+
+export function useReopened() {
+  return useQuery({
+    queryKey: keys.reopened,
+    queryFn: () => api<{ serverNow: string; items: SessionDetail[] }>("/sessions?status=reopened"),
+    refetchInterval: POLL_MS * 2,
+  });
+}
+
+export function useProducts(all = false) {
+  return useQuery({
+    queryKey: keys.products(all),
+    queryFn: async () => (await api<{ items: Product[] }>(`/products${all ? "?all=1" : ""}`)).items,
+    staleTime: 60_000,
+  });
+}
+
+export function useTables(all = false) {
+  return useQuery({
+    queryKey: keys.tables(all),
+    queryFn: async () =>
+      (await api<{ items: SnookerTable[] }>(`/tables${all ? "?all=1" : ""}`)).items,
+    staleTime: 60_000,
+  });
+}
+
+export function useTableTypes() {
+  return useQuery({
+    queryKey: keys.tableTypes,
+    queryFn: async () => (await api<{ items: TableType[] }>("/table-types")).items,
+  });
+}
+
+export function useCustomerSearch(q: string) {
+  return useQuery({
+    queryKey: keys.customers(q),
+    queryFn: async () =>
+      (await api<{ items: Customer[] }>(`/customers/search?q=${encodeURIComponent(q)}&limit=8`))
+        .items,
+    enabled: q.trim().length >= 2,
+    staleTime: 30_000,
+  });
+}
+
+export function useOpenTabs() {
+  return useQuery({
+    queryKey: keys.tabs,
+    queryFn: async () => (await api<{ items: CounterTab[] }>("/counter-tabs")).items,
+    refetchInterval: POLL_MS,
+  });
+}
+
+export function useTab(id: string | null) {
+  return useQuery({
+    queryKey: keys.tab(id ?? ""),
+    queryFn: async () => (await api<{ tab: CounterTab }>(`/counter-tabs/${id}`)).tab,
+    enabled: !!id,
+    refetchInterval: POLL_MS,
+  });
+}

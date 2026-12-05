@@ -1,0 +1,447 @@
+import { BillingError, businessDate, computeBill, type BillResult } from "@snooker/billing-engine";
+import type { Db, Executor, Tx } from "../../db/client.js";
+import { eq, sql } from "drizzle-orm";
+import { counterOrders, type Bill, type PaymentMethod, type Role } from "../../db/schema.js";
+import { conflict, forbidden, notFound, unprocessable } from "../../lib/errors.js";
+import { runIdempotent, type IdempotencyRequest } from "../../lib/idempotency.js";
+import { writeAudit, type Actor } from "../audit/audit.js";
+import { catalogRepo } from "../catalog/catalog.repo.js";
+import { customersRepo } from "../customers/customers.js";
+import { settingsRepo } from "../settings/settings.repo.js";
+import { engineInput, loadSession, billResultFor } from "../sessions/billing-input.js";
+import { assertEditable, assertVersion } from "../sessions/sessions.service.js";
+import { sessionsRepo } from "../sessions/sessions.repo.js";
+import { billsRepo } from "./bills.repo.js";
+
+export interface PaymentInput {
+  method: PaymentMethod;
+  amountPaise: number;
+  reference?: string | null;
+}
+
+export interface AdjustmentBody {
+  amountPaise: number;
+  reason: string;
+}
+
+/** Runs the engine and turns its errors into 422s. */
+export function runEngine(fn: () => BillResult): BillResult {
+  try {
+    return fn();
+  } catch (e) {
+    if (e instanceof BillingError) throw unprocessable(e.code, e.message);
+    throw e;
+  }
+}
+
+export function checkPayments(total: number, list: PaymentInput[]) {
+  const paid = list.reduce((s, p) => s + p.amountPaise, 0);
+  if (paid !== total) {
+    throw unprocessable("PAYMENT_MISMATCH", "Payments must add up exactly to the bill total", {
+      totalPaise: total,
+      paidPaise: paid,
+    });
+  }
+}
+
+export function checkAdjustmentAllowed(role: Role, adj: AdjustmentBody | null | undefined) {
+  if (adj && adj.amountPaise !== 0 && role !== "admin") {
+    throw forbidden("ADJUSTMENT_NOT_ALLOWED", "Only an admin can add an adjustment");
+  }
+}
+
+/** Writes the bill, its lines and payments. Shared by session close, counter sale and counter tabs. */
+export async function saveBill(
+  tx: Tx,
+  v: {
+    result: BillResult;
+    kind: "session" | "counter";
+    sessionId: string | null;
+    counterOrderId?: string | null;
+    customerId: string | null;
+    customerName: string | null;
+    adjustmentReason: string | null;
+    payments: PaymentInput[];
+    at: Date;
+    actor: Actor;
+  },
+): Promise<Bill> {
+  const settings = await settingsRepo.get(tx);
+  const n = await billsRepo.nextNumber(tx);
+  const bill = await billsRepo.insert(tx, {
+    billNumber: `${settings.billPrefix}-${String(n).padStart(5, "0")}`,
+    sessionId: v.sessionId,
+    counterOrderId: v.counterOrderId ?? null,
+    customerId: v.customerId,
+    customerName: v.customerName,
+    kind: v.kind,
+    subtotalPaise: v.result.subtotalPaise,
+    adjustmentPaise: v.result.adjustmentPaise,
+    adjustmentReason: v.result.adjustmentPaise ? v.adjustmentReason : null,
+    totalPaise: v.result.totalPaise,
+    status: "paid",
+    businessDate: businessDate(v.at, settings.timezone, settings.businessDayCutoffHour),
+    closedAt: v.at,
+    closedBy: v.actor.userId,
+    engineVersion: v.result.engineVersion,
+  });
+  await billsRepo.insertLines(
+    tx,
+    v.result.lines.map((l, i) => ({
+      billId: bill.id,
+      lineNo: i + 1,
+      lineType: l.lineType,
+      description: l.description,
+      quantity: l.quantity,
+      unitAmountPaise: l.unitAmountPaise,
+      amountPaise: l.amountPaise,
+      productId: l.productId,
+      unitCostPaise: l.unitCostPaise,
+      meta: l.meta,
+    })),
+  );
+  await billsRepo.insertPayments(
+    tx,
+    v.payments.map((p) => ({
+      billId: bill.id,
+      method: p.method,
+      amountPaise: p.amountPaise,
+      reference: p.reference?.trim() || null,
+      receivedBy: v.actor.userId,
+      receivedAt: v.at,
+    })),
+  );
+  return bill;
+}
+
+/** Plain JSON for a bill. Workers never see cost. */
+export async function billViewOf(ex: Executor, bill: Bill, role: Role) {
+  const [lines, pays, closedByName, reversedByName] = await Promise.all([
+    billsRepo.lines(ex, bill.id),
+    billsRepo.payments(ex, [bill.id]),
+    billsRepo.userName(ex, bill.closedBy),
+    billsRepo.userName(ex, bill.reversedBy),
+  ]);
+  return {
+    id: bill.id,
+    billNumber: bill.billNumber,
+    kind: bill.kind,
+    status: bill.status,
+    sessionId: bill.sessionId,
+    counterOrderId: bill.counterOrderId,
+    customerId: bill.customerId,
+    customerName: bill.customerName,
+    subtotalPaise: bill.subtotalPaise,
+    adjustmentPaise: bill.adjustmentPaise,
+    adjustmentReason: bill.adjustmentReason,
+    totalPaise: bill.totalPaise,
+    businessDate: bill.businessDate,
+    closedAt: bill.closedAt.toISOString(),
+    closedByName,
+    engineVersion: bill.engineVersion,
+    reversedAt: bill.reversedAt?.toISOString() ?? null,
+    reversedByName,
+    reverseReason: bill.reverseReason,
+    lines: lines.map((l) => ({
+      id: l.id,
+      lineType: l.lineType,
+      description: l.description,
+      quantity: l.quantity,
+      unitAmountPaise: l.unitAmountPaise,
+      amountPaise: l.amountPaise,
+      productId: l.productId,
+      ...(role === "admin" ? { unitCostPaise: l.unitCostPaise } : {}),
+      meta: l.meta,
+    })),
+    payments: pays.map(({ payment: p, receivedByName }) => ({
+      id: p.id,
+      method: p.method,
+      amountPaise: p.amountPaise,
+      reference: p.reference,
+      receivedAt: p.receivedAt.toISOString(),
+      receivedByName,
+      reversedAt: p.reversedAt?.toISOString() ?? null,
+    })),
+  };
+}
+
+export function createBillingService(deps: { db: Db; now: () => Date }) {
+  const { db, now } = deps;
+
+  async function currentBusinessDate(ex: Executor, at: Date) {
+    const s = await settingsRepo.get(ex);
+    return businessDate(at, s.timezone, s.businessDayCutoffHour);
+  }
+
+  const billView = billViewOf;
+
+  return {
+    async preview(sessionId: string, role: Role, adjustment?: AdjustmentBody | null) {
+      checkAdjustmentAllowed(role, adjustment);
+      const s = await sessionsRepo.find(db, sessionId);
+      if (!s) throw notFound("Session");
+      assertEditable(s);
+      const at = now();
+      const loaded = await loadSession(db, s);
+      const result = runEngine(() => computeBill(engineInput(loaded, at, adjustment)));
+      return {
+        serverNow: at.toISOString(),
+        version: s.version,
+        customerName: loaded.customerName,
+        preview: billResultFor(role, result),
+      };
+    },
+
+    async close(
+      sessionId: string,
+      v: { version: number; payments: PaymentInput[]; adjustment?: AdjustmentBody | null },
+      idem: IdempotencyRequest,
+      actor: Actor,
+      role: Role,
+    ) {
+      checkAdjustmentAllowed(role, v.adjustment);
+      return runIdempotent(db, idem, 201, async (tx) => {
+        const s = await sessionsRepo.find(tx, sessionId, true);
+        if (!s) throw notFound("Session");
+        assertEditable(s);
+        assertVersion(s, v.version);
+        const at = now();
+        await sessionsRepo.endRunningSegment(tx, s.id, at);
+        const loaded = await loadSession(tx, s);
+        const result = runEngine(() => computeBill(engineInput(loaded, at, v.adjustment)));
+        checkPayments(result.totalPaise, v.payments);
+
+        const bill = await saveBill(tx, {
+          result,
+          kind: "session",
+          sessionId: s.id,
+          customerId: s.customerId,
+          customerName: loaded.customerName,
+          adjustmentReason: v.adjustment?.reason.trim() ?? null,
+          payments: v.payments,
+          at,
+          actor,
+        });
+        await sessionsRepo.update(tx, s.id, {
+          status: "closed",
+          endedAt: at,
+          closedBy: actor.userId,
+        });
+        await writeAudit(tx, {
+          userId: actor.userId,
+          requestId: actor.requestId,
+          entityType: "session",
+          entityId: s.id,
+          action: "session.close",
+          before: { status: s.status },
+          after: {
+            billId: bill.id,
+            billNumber: bill.billNumber,
+            totalPaise: bill.totalPaise,
+            billedMinutes: result.time?.billedMinutes ?? 0,
+            payments: v.payments.map((p) => ({ method: p.method, amountPaise: p.amountPaise })),
+            adjustmentPaise: result.adjustmentPaise,
+          },
+          reason: result.adjustmentPaise ? (v.adjustment?.reason ?? null) : null,
+        });
+        return { bill: await billView(tx, bill, role) };
+      });
+    },
+
+    async counterSale(
+      v: {
+        items: { productId: string; quantity: number }[];
+        payments: PaymentInput[];
+        customerId?: string | null;
+        customerName?: string | null;
+        adjustment?: AdjustmentBody | null;
+      },
+      idem: IdempotencyRequest,
+      actor: Actor,
+      role: Role,
+    ) {
+      checkAdjustmentAllowed(role, v.adjustment);
+      return runIdempotent(db, idem, 201, async (tx) => {
+        const at = now();
+        const ids = [...new Set(v.items.map((i) => i.productId))];
+        const found = new Map((await catalogRepo.findProducts(tx, ids)).map((p) => [p.id, p]));
+        const items = v.items.map((i) => {
+          const p = found.get(i.productId);
+          if (!p || !p.isActive)
+            throw unprocessable(
+              "UNKNOWN_PRODUCT",
+              "A product in this sale does not exist or is not sold any more",
+              { productId: i.productId },
+            );
+          return {
+            productId: p.id,
+            name: p.name,
+            quantity: i.quantity,
+            unitPricePaise: p.sellingPricePaise,
+            unitCostPaise: p.costPricePaise,
+          };
+        });
+        let customerName = v.customerName?.trim() || null;
+        if (v.customerId) {
+          const c = await customersRepo.findById(tx, v.customerId);
+          if (!c) throw unprocessable("UNKNOWN_CUSTOMER", "Customer not found");
+          customerName = c.name;
+        }
+        const result = runEngine(() =>
+          computeBill({
+            now: at,
+            segments: [],
+            rounding: null,
+            items,
+            adjustment: v.adjustment ?? null,
+          }),
+        );
+        if (result.subtotalPaise === 0 && result.lines.length === 0)
+          throw unprocessable("EMPTY_SALE", "Add at least one item");
+        checkPayments(result.totalPaise, v.payments);
+
+        const bill = await saveBill(tx, {
+          result,
+          kind: "counter",
+          sessionId: null,
+          customerId: v.customerId ?? null,
+          customerName,
+          adjustmentReason: v.adjustment?.reason.trim() ?? null,
+          payments: v.payments,
+          at,
+          actor,
+        });
+        await writeAudit(tx, {
+          userId: actor.userId,
+          requestId: actor.requestId,
+          entityType: "bill",
+          entityId: bill.id,
+          action: "bill.counter_sale",
+          after: {
+            billNumber: bill.billNumber,
+            totalPaise: bill.totalPaise,
+            items: items.map((i) => ({ name: i.name, quantity: i.quantity })),
+          },
+        });
+        return { bill: await billView(tx, bill, role) };
+      });
+    },
+
+    async listBills(
+      f: { businessDate?: string; kind?: "session" | "counter"; customerId?: string },
+      role: Role,
+    ) {
+      const today = await currentBusinessDate(db, now());
+      const date = f.businessDate ?? today;
+      if (role !== "admin" && date !== today) {
+        throw forbidden("DATE_NOT_ALLOWED", "Workers can only see today's bills");
+      }
+      const rows = await billsRepo.list(db, {
+        businessDate: date,
+        kind: f.kind,
+        customerId: f.customerId,
+      });
+      const pays = await billsRepo.payments(
+        db,
+        rows.map((r) => r.bill.id),
+      );
+      const methodsByBill = new Map<string, Set<string>>();
+      let cashPaise = 0;
+      let upiPaise = 0;
+      for (const { payment: p } of pays) {
+        if (!methodsByBill.has(p.billId)) methodsByBill.set(p.billId, new Set());
+        methodsByBill.get(p.billId)!.add(p.method);
+        if (!p.reversedAt) {
+          if (p.method === "cash") cashPaise += p.amountPaise;
+          if (p.method === "upi") upiPaise += p.amountPaise;
+        }
+      }
+      const paid = rows.filter((r) => r.bill.status === "paid");
+      return {
+        businessDate: date,
+        isToday: date === today,
+        summary: {
+          billCount: paid.length,
+          reversedCount: rows.length - paid.length,
+          totalPaise: paid.reduce((s, r) => s + r.bill.totalPaise, 0),
+          cashPaise,
+          upiPaise,
+        },
+        items: rows.map(({ bill, tableName, closedByName }) => ({
+          id: bill.id,
+          billNumber: bill.billNumber,
+          kind: bill.kind,
+          status: bill.status,
+          customerName: bill.customerName,
+          tableName,
+          totalPaise: bill.totalPaise,
+          closedAt: bill.closedAt.toISOString(),
+          closedByName,
+          paymentMethods: [...(methodsByBill.get(bill.id) ?? [])],
+        })),
+      };
+    },
+
+    async getBill(id: string, role: Role) {
+      const bill = await billsRepo.find(db, id);
+      if (!bill) throw notFound("Bill");
+      if (role !== "admin" && bill.businessDate !== (await currentBusinessDate(db, now()))) {
+        throw forbidden("DATE_NOT_ALLOWED", "Workers can only see today's bills");
+      }
+      return { bill: await billView(db, bill, role) };
+    },
+
+    /** Admin only. Marks the bill reversed, reverses payments, returns the session for correction. */
+    async reopen(id: string, reason: string, actor: Actor & { userId: string }, role: Role) {
+      if (role !== "admin") throw forbidden();
+      return db.transaction(async (tx) => {
+        const bill = await billsRepo.find(tx, id, true);
+        if (!bill) throw notFound("Bill");
+        if (bill.status !== "paid")
+          throw conflict("BILL_ALREADY_REVERSED", "This bill was already reopened");
+        const at = now();
+        let sessionStatus: string | null = null;
+        if (bill.sessionId) {
+          const s = await sessionsRepo.find(tx, bill.sessionId, true);
+          if (s && s.status === "closed") {
+            await sessionsRepo.update(tx, s.id, { status: "reopened", closedBy: null });
+            sessionStatus = "reopened";
+          }
+        }
+        if (bill.counterOrderId) {
+          await tx
+            .update(counterOrders)
+            .set({
+              status: "open",
+              billId: null,
+              closedAt: null,
+              closedBy: null,
+              version: sql`${counterOrders.version} + 1`,
+              updatedAt: at,
+            })
+            .where(eq(counterOrders.id, bill.counterOrderId));
+          sessionStatus = "tab reopened";
+        }
+        await billsRepo.reverse(tx, bill.id, actor.userId, reason, at);
+        await writeAudit(tx, {
+          userId: actor.userId,
+          requestId: actor.requestId,
+          entityType: "bill",
+          entityId: bill.id,
+          action: "bill.reopen",
+          before: { status: "paid", billNumber: bill.billNumber, totalPaise: bill.totalPaise },
+          after: { status: "reversed", sessionId: bill.sessionId, sessionStatus },
+          reason,
+        });
+        const updated = (await billsRepo.find(tx, id))!;
+        return {
+          bill: await billView(tx, updated, role),
+          sessionId: bill.sessionId,
+          counterOrderId: bill.counterOrderId,
+        };
+      });
+    },
+  };
+}
+
+export type BillingService = ReturnType<typeof createBillingService>;
