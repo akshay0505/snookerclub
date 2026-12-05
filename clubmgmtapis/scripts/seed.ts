@@ -39,7 +39,35 @@ const TABLES: { name: string; type: string }[] = [
 ];
 
 // name, category, unit, selling ₹, cost ₹ — PLACEHOLDER price list
-const PRODUCTS: [string, ProductCategory, string, number, number | null][] = [];
+const PRODUCTS: [string, ProductCategory, string, number, number | null][] = [
+  ["American Clove", "cigarette", "stick", 20, 15],
+  ["Connect", "cigarette", "stick", 25, 20],
+  ["Ultra Mild (Golden Color)", "cigarette", "stick", 25, 20],
+  ["Classic Mild", "cigarette", "stick", 25, 20],
+  ["Choti Advance", "cigarette", "stick", 15, 10],
+  ["Badi Advance (Marlboro)", "cigarette", "stick", 25, 20],
+  ["Indiment", "cigarette", "stick", 15, 10],
+  ["American Fruit", "cigarette", "stick", 20, 15],
+  ["Gold Flake", "cigarette", "stick", 15, 10],
+  ["Clove Mix", "cigarette", "stick", 25, 20],
+  ["Flake Button", "cigarette", "stick", 10, 5],
+  ["Black Filter", "cigarette", "stick", 25, 20],
+  ["Tropical", "cigarette", "stick", 15, 10],
+  ["Diet Coke", "cold_drink", "bottle", 60, 45],
+  ["Coke Small", "cold_drink", "bottle", 20, 14],
+  ["Thums Up", "cold_drink", "bottle", 20, 14],
+  ["Fanta", "cold_drink", "bottle", 20, 14],
+  ["Water 1L", "water", "bottle", 20, 12],
+  ["Water 500ml", "water", "bottle", 20, 12],
+  ["Red Bull", "cold_drink", "can", 125, 95],
+  ["Predator", "cold_drink", "can", 60, 45],
+  ["Appy", "cold_drink", "bottle", 10, 7],
+  ["Sting", "cold_drink", "bottle", 20, 14],
+  ["Maaza Small", "cold_drink", "bottle", 10, 7],
+  ["Maaza", "cold_drink", "bottle", 20, 14],
+  ["Thums Up Can", "cold_drink", "can", 40, 28],
+  ["Coke Original", "cold_drink", "bottle", 50, 35]
+];
 
 const url = process.env.DB_URL;
 if (!url) {

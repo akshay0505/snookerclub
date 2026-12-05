@@ -40,14 +40,14 @@ export type TestCtx = ReturnType<typeof setupTestApp>;
 
 export async function resetDb(ctx: TestCtx) {
   await ctx.db.execute(
-    sql`truncate credit_ledger, stock_movements, stock_purchases, counter_order_items, counter_orders, payments, bill_lines, bills, session_items, session_segments, sessions, customers, products, snooker_tables, table_type_rates, table_types, idempotency_keys restart identity cascade`,
+    sql`truncate credit_followups, cash_entries, day_closings, free_minute_usages, free_minute_lots, membership_plans, discounts, credit_ledger, stock_movements, stock_purchases, counter_order_items, counter_orders, payments, bill_lines, bills, session_items, session_segments, sessions, customers, products, snooker_tables, table_type_rates, table_types, idempotency_keys restart identity cascade`,
   );
   await ctx.db.execute(sql`alter sequence bill_number_seq restart with 1`);
   await ctx.db.execute(sql`truncate audit_logs, refresh_tokens restart identity cascade`);
   await ctx.db.execute(sql`update club_settings set updated_by = null`);
   await ctx.db.execute(sql`truncate users cascade`);
   await ctx.db.execute(
-    sql`update club_settings set club_name = 'Snooker Club', timezone = 'Asia/Kolkata', business_day_cutoff_hour = 6, bill_prefix = 'SC', allow_negative_stock = true`,
+    sql`update club_settings set club_name = 'Snooker Club', timezone = 'Asia/Kolkata', business_day_cutoff_hour = 6, bill_prefix = 'SC', allow_negative_stock = true, opening_time = null, closing_time = null, credit_overdue_days = 15, credit_target_paise = null, insight_settings = '{}'::jsonb`,
   );
 }
 

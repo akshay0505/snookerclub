@@ -18,8 +18,7 @@ export default defineConfig({
   webServer: [
     {
       // Fresh database + API on its own port.
-      command:
-        "pnpm exec tsx scripts/e2e-reset.ts && pnpm exec tsx scripts/seed.ts && pnpm exec tsx src/server.ts",
+      command: "pnpm exec tsx scripts/e2e-reset.ts && pnpm exec tsx src/server.ts",
       cwd: "../clubmgmtapis",
       url: `${API}/readyz`,
       reuseExistingServer: false,
@@ -41,7 +40,8 @@ export default defineConfig({
       url: `${WEB}/login/`,
       reuseExistingServer: false,
       timeout: 180_000,
-      env: { NEXT_PUBLIC_API_BASE_URL: API },
+      // No proxy here: the browser calls the API directly.
+      env: { NEXT_PUBLIC_API_BASE_URL: API, API_PROXY_TARGET: "" },
     },
   ],
 });

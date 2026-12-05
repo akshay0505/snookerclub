@@ -2,6 +2,7 @@ import { buildApp } from "./app.js";
 import { ConfigError, loadConfig } from "./config.js";
 import { createDb } from "./db/client.js";
 import { createLogger } from "./lib/logger.js";
+import { expireDueLots } from "./modules/membership/minutes-ledger.js";
 
 function main() {
   let config;
@@ -23,6 +24,15 @@ function main() {
   const server = app.listen(config.PORT, () => {
     logger.info({ port: config.PORT, env: config.NODE_ENV }, "API listening");
   });
+
+  // Free-minute expiry entries: hourly, so ledgers and reports show expiry clearly. Billing never
+  // relies on this (it checks expiry at the moment of use), so a missed run changes no bill.
+  const expiry = setInterval(() => {
+    expireDueLots(db, new Date())
+      .then((r) => r.lots && logger.info(r, "free minutes expired"))
+      .catch((err) => logger.error({ err }, "free-minute expiry failed"));
+  }, 60 * 60_000);
+  expiry.unref();
 
   const shutdown = (signal: string) => {
     logger.info({ signal }, "shutting down");

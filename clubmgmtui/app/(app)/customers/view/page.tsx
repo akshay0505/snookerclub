@@ -20,6 +20,7 @@ import {
   CreditLimitDialog,
   SettleDialog,
 } from "@/components/customers/credit-dialogs";
+import { MembershipPanel } from "@/components/customers/membership-panel";
 import { Money } from "@/components/money";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -214,8 +215,10 @@ function CustomerScreen({ id }: { id: string }) {
         )}
       </Card>
 
+      <MembershipPanel customer={c} admin={admin} />
+
       <section aria-label="Credit history" className="grid gap-2">
-        <h2 className="font-semibold">History</h2>
+        <h2 className="font-semibold">Credit history</h2>
         {ledger.isPending ? (
           <PageSpinner />
         ) : !entries.length ? (

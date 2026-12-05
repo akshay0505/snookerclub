@@ -25,11 +25,29 @@ function phoneOrThrow(raw: string | null | undefined): string | null {
   return p;
 }
 
+export const OPENING_IMPORT_REASON = "Opening balance (import";
+
+/** "2026-03-10", "10/03/2026" or "10-03-2026" (day first, as Excel writes it in India). */
+export function parseSince(raw: string): string | null {
+  let y: number, m: number, d: number;
+  const iso = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(raw);
+  const dmy = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/.exec(raw);
+  if (iso) [y, m, d] = [Number(iso[1]), Number(iso[2]), Number(iso[3])];
+  else if (dmy) [d, m, y] = [Number(dmy[1]), Number(dmy[2]), Number(dmy[3])];
+  else return null;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) return null;
+  if (y < 2000) return null;
+  return dt.toISOString().slice(0, 10);
+}
+
 export interface ImportRow {
   line: number;
   name: string;
   phone: string | null;
   amountPaise: number | null;
+  /** The date the debt started (optional `since` column); null = not given, the import date is used. */
+  since: string | null;
   action: "create" | "match" | null;
   customerId: string | null;
   problem: string | null;
@@ -55,6 +73,7 @@ export function createCustomersService(deps: { db: Db; now: () => Date }) {
   /** Reads the CSV and decides, for every line, whether it creates or matches a customer. */
   async function planImport(
     csv: string,
+    today: string,
   ): Promise<{ rows: ImportRow[]; totalPaise: number; problems: number }> {
     const table = parseCsv(csv);
     if (!table.length) throw badRequest("EMPTY_FILE", "The file has no rows");
@@ -63,6 +82,7 @@ export function createCustomersService(deps: { db: Db; now: () => Date }) {
     const col = (key: string, fallback: number) =>
       hasHeader ? head.findIndex((h) => h.startsWith(key)) : fallback;
     const [ci, pi, ai] = [col("name", 0), col("phone", 1), col("amount", 2)];
+    const si = hasHeader ? head.findIndex((h) => h === "since" || h.startsWith("since ")) : 3;
     if (ci < 0 || ai < 0)
       throw badRequest(
         "BAD_HEADER",
@@ -83,6 +103,7 @@ export function createCustomersService(deps: { db: Db; now: () => Date }) {
         name,
         phone: null,
         amountPaise,
+        since: null,
         action: null,
         customerId: null,
         problem: null,
@@ -102,6 +123,18 @@ export function createCustomersService(deps: { db: Db; now: () => Date }) {
       if (!amountPaise) {
         row.problem = `Amount "${r[ai] ?? ""}" is not a positive rupee amount`;
         continue;
+      }
+      const rawSince = si >= 0 ? (r[si] ?? "").trim() : "";
+      if (rawSince) {
+        row.since = parseSince(rawSince);
+        if (!row.since) {
+          row.problem = `Since "${rawSince}" is not a date (use 2026-03-10 or 10/03/2026)`;
+          continue;
+        }
+        if (row.since > today) {
+          row.problem = `Since ${row.since} is in the future`;
+          continue;
+        }
       }
       const key = row.phone ?? `name:${name.toLowerCase()}`;
       if (row.phone ? seenPhones.has(row.phone) : seenNames.has(key)) {
@@ -444,7 +477,8 @@ export function createCustomersService(deps: { db: Db; now: () => Date }) {
 
     /** Opening balances from Excel. A dry run only reports; a real run writes everything or nothing. */
     async importOpening(v: { csv: string; dryRun: boolean }, actor: Actor) {
-      const plan = await planImport(v.csv);
+      const today = await businessDateAt(db, now());
+      const plan = await planImport(v.csv, today);
       if (v.dryRun) return { dryRun: true, ...plan, imported: 0 };
       if (plan.problems)
         throw unprocessable(
@@ -468,8 +502,10 @@ export function createCustomersService(deps: { db: Db; now: () => Date }) {
             customerId: customerId!,
             entryType: "opening",
             deltaPaise: r.amountPaise!,
-            reason: "Opening balance (import)",
-            businessDate: date,
+            reason: r.since
+              ? `${OPENING_IMPORT_REASON}, since ${r.since})`
+              : `${OPENING_IMPORT_REASON}, date unknown)`,
+            businessDate: r.since ?? date,
             createdBy: actor.userId,
           });
         }

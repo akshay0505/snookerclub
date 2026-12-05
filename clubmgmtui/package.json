@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "next dev -p 3000",
     "build": "next build && node scripts/write-headers.mjs",
+    "deploy": "wrangler deploy",
     "start": "serve out -l 3000",
     "lint": "eslint",
     "typecheck": "next typegen && tsc --noEmit",
@@ -37,6 +38,7 @@
     "eslint-config-next": "16.5.0",
     "serve": "^14.2.8",
     "tailwindcss": "4.3.3",
-    "typescript": "^5"
+    "typescript": "^5",
+    "wrangler": "^4.171.0"
   }
 }

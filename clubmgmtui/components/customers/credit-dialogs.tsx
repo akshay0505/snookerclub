@@ -22,6 +22,7 @@ function useRefreshCustomer(id: string) {
     qc.invalidateQueries({ queryKey: ["customer-ledger", id] });
     qc.invalidateQueries({ queryKey: ["customers"] });
     qc.invalidateQueries({ queryKey: keys.creditSummary });
+    qc.invalidateQueries({ queryKey: ["dashboard"] });
   };
 }
 

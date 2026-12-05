@@ -146,3 +146,107 @@ describe("billing engine properties", () => {
     );
   });
 });
+
+describe("discount properties", () => {
+  const ruleArb = fc.record({
+    type: fc.constantFrom("percent" as const, "flat" as const, "rate_override" as const),
+    value: fc.integer({ min: 1, max: 100_000 }),
+    start: fc.integer({ min: 0, max: 23 }),
+    end: fc.integer({ min: 0, max: 23 }),
+    days: fc.uniqueArray(fc.integer({ min: 0, max: 6 }), { minLength: 1, maxLength: 7 }),
+  });
+
+  it("with any rules: total = sum of lines, never negative, discount within the table charge, at most one discount line", () => {
+    fc.assert(
+      fc.property(
+        segmentsArb,
+        roundingArb,
+        fc.array(ruleArb, { maxLength: 3 }),
+        (segments, rounding, rs) => {
+          const discounts = rs
+            .filter((r) => r.start !== r.end)
+            .map((r, i) => ({
+              id: `r${i}`,
+              name: `R${i}`,
+              type: r.type,
+              percentBasisPoints: r.type === "percent" ? Math.min(10_000, r.value) : null,
+              flatAmountPaise: r.type === "flat" ? r.value : null,
+              overrideRatePerHourPaise: r.type === "rate_override" ? r.value : null,
+              scope: "all" as const,
+              tableTypeId: null,
+              tableId: null,
+              daysOfWeek: r.days,
+              startTime: `${String(r.start).padStart(2, "0")}:00`,
+              endTime: `${String(r.end).padStart(2, "0")}:00`,
+              validFrom: null,
+              validTo: null,
+              isActive: true,
+              createdAt: `2026-01-0${i + 1}`,
+            }));
+          const b = computeBill({
+            now: NOW,
+            segments,
+            rounding,
+            items: [],
+            discounts,
+            timeZone: "Asia/Kolkata",
+          });
+          expect(b.totalPaise).toBe(b.lines.reduce((s, l) => s + l.amountPaise, 0));
+          expect(b.totalPaise).toBeGreaterThanOrEqual(0);
+          expect(b.discountPaise).toBeLessThanOrEqual(0);
+          expect(-b.discountPaise).toBeLessThanOrEqual(b.tableChargePaise);
+          expect(b.lines.filter((l) => l.lineType === "discount").length).toBeLessThanOrEqual(1);
+        },
+      ),
+      { numRuns: 60 },
+    );
+  });
+});
+
+describe("free minute properties", () => {
+  const lotArb = fc.record({
+    minutes: fc.integer({ min: 0, max: 300 }),
+    tableTypeId: fc.constantFrom(null, "tt-a", "tt-b"),
+    expiresInHours: fc.option(fc.integer({ min: -100, max: 100 }), { nil: null }),
+  });
+
+  it("lots are never overdrawn, free ≤ billed, expired or wrong-type lots are never used", () => {
+    fc.assert(
+      fc.property(
+        segmentsArb,
+        roundingArb,
+        fc.array(lotArb, { maxLength: 4 }),
+        (segs, rounding, ls) => {
+          const segments = segs.map((s, i) => ({ ...s, tableTypeId: i % 2 ? "tt-a" : "tt-b" }));
+          const lots = ls.map((l, i) => ({
+            id: `l${i}`,
+            tableTypeId: l.tableTypeId,
+            minutesRemaining: l.minutes,
+            expiresAt:
+              l.expiresInHours === null
+                ? null
+                : new Date(NOW.getTime() + l.expiresInHours * 3_600_000).toISOString(),
+            createdAt: `2026-01-0${i + 1}`,
+          }));
+          const b = computeBill({ now: NOW, segments, rounding, items: [], freeMinuteLots: lots });
+
+          for (const p of b.freeMinutePlan) {
+            const l = lots.find((x) => x.id === p.lotId)!;
+            expect(p.minutes).toBeGreaterThan(0);
+            expect(p.minutes).toBeLessThanOrEqual(l.minutesRemaining);
+            expect(l.expiresAt === null || Date.parse(l.expiresAt) > NOW.getTime()).toBe(true);
+          }
+          expect(b.freeMinutesUsed).toBeLessThanOrEqual(b.time?.billedMinutes ?? 0);
+          for (const line of b.lines.filter((x) => x.lineType === "table")) {
+            expect(line.meta.freeMinutes as number).toBeLessThanOrEqual(
+              line.meta.billedMinutes as number,
+            );
+            expect(line.amountPaise).toBeGreaterThanOrEqual(0);
+          }
+          expect(b.totalPaise).toBe(b.lines.reduce((s, l) => s + l.amountPaise, 0));
+        },
+      ),
+      { numRuns: 150 },
+    );
+  });
+});

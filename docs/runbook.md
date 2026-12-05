@@ -92,6 +92,40 @@ Customers → **Import balances** → *Check (dry run)*, fix any problem rows in
 Compare the total shown with the Excel total, and keep the CSV as evidence for any later dispute.
 Each customer can receive only one opening balance; corrections after that are admin adjustments.
 
+### Releasing discounts and membership (v0.5, v0.6)
+
+Migrations `0005`–`0007` add discount rules, membership plans and membership minutes. Run
+`pnpm db:migrate` (it prints the target database first: check it before continuing).
+Then More → **Plans** and add the club's plans (price, minutes, table type, validity).
+A membership is prepaid playing minutes only; it never pays for products. Staff apply it per
+table at Close & pay with the **Use membership** switch (off by default). Existing members'
+minutes from Excel go in through Customers → (customer) → **Adjust** with the reason
+"Opening minutes".
+
+Minutes past their expiry are never used by a bill. The API also marks them expired every
+hour while running; admins can force it from Plans → **Run expiry now**. On Cloud Run
+with scale-to-zero the hourly job only runs while an instance is up, which is fine: expiry is
+checked again at the moment of every bill.
+
+### Releasing the owner dashboard and day-end closing (v0.7)
+
+Migration `0008` adds credit follow-ups, cash entries and day closings, new settings columns
+and four indexes. It changes no existing data. After `pnpm db:migrate`:
+
+1. Settings → **Dashboard**: set the opening hours (until then table use is measured against
+   24 hours a day), the days after which credit is overdue (default 15) and, if wanted, a credit target.
+2. Opening balances imported before v0.7 have no start date, so the Credit Recovery Centre marks
+   them "date unknown" and ages them from the import day. New imports accept an optional
+   `since` column (`2026-03-10` or `10/03/2026`): `name, phone, amount, since`.
+3. Day closing: each morning (or at closing time) put the opening float in through
+   Dashboard → **Day closing** → Cash in and out, add any cash paid out with a reason, then
+   count the till and close the day. A bill reopened on a closed day shows a warning; reopen
+   the day with a reason and close it again.
+
+Dashboard, reports, day closing and cash entries are admin only (the API refuses workers).
+Insight thresholds have defaults (see `INSIGHT_DEFAULTS` in `settings.repo.ts`) and can be
+changed through `PATCH /settings` `insightSettings`.
+
 ### First admin on a new environment
 
 Run once, inside the API container or anywhere with the database URL:

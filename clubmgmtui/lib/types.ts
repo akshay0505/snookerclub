@@ -27,6 +27,12 @@ export interface ClubSettings {
   businessDayCutoffHour: number;
   billPrefix: string;
   allowNegativeStock: boolean;
+  /** "HH:MM", both or neither (null = open 24 hours, for utilisation). */
+  openingTime?: string | null;
+  closingTime?: string | null;
+  creditOverdueDays?: number;
+  creditTargetPaise?: number | null;
+  insightSettings?: Record<string, number>;
   updatedAt: string;
 }
 
@@ -188,7 +194,7 @@ export type SessionStatus = "open" | "paused" | "closed" | "void" | "reopened";
 
 export interface BillLine {
   id?: string;
-  lineType: "table" | "item" | "adjustment";
+  lineType: "table" | "free_minutes" | "discount" | "item" | "adjustment" | "recharge";
   description: string;
   quantity: number;
   unitAmountPaise: number;
@@ -212,10 +218,14 @@ export interface BillEstimate {
     minChargeMinutes: number;
   } | null;
   tableChargePaise: number;
+  /** Zero or negative. */
+  discountPaise: number;
   itemsTotalPaise: number;
   subtotalPaise: number;
   adjustmentPaise: number;
   totalPaise: number;
+  freeMinutesUsed: number;
+  freeMinutePlan: { lotId: string; minutes: number }[];
 }
 
 export interface SessionItem {
@@ -255,6 +265,8 @@ export interface BoardTable {
   tableTypeId: string;
   tableTypeName: string;
   ratePerHourPaise: number | null;
+  /** Offers running on this table right now (names only). */
+  offerNames: string[];
   rounding: Rounding | null;
   session: {
     id: string;
@@ -267,6 +279,9 @@ export interface BoardTable {
     itemCount: number;
     itemsTotalPaise: number;
     tableChargePaise: number;
+    discountPaise: number;
+    /** Membership minutes usable on this table, applied only at close. */
+    membershipMinutes: number;
     billedMinutes: number;
     actualSeconds: number;
     totalPaise: number;
@@ -283,7 +298,7 @@ export interface PaymentInput {
 export interface Bill {
   id: string;
   billNumber: string;
-  kind: "session" | "counter";
+  kind: "session" | "counter" | "recharge";
   status: "paid" | "reversed";
   sessionId: string | null;
   customerId: string | null;
@@ -299,6 +314,8 @@ export interface Bill {
   reversedAt: string | null;
   reversedByName: string | null;
   reverseReason: string | null;
+  /** Admins only: the bill's business day has been closed (cash counted). */
+  dayClosed?: boolean;
   lines: BillLine[];
   payments: {
     id: string;
@@ -314,7 +331,7 @@ export interface Bill {
 export interface BillListItem {
   id: string;
   billNumber: string;
-  kind: "session" | "counter";
+  kind: "session" | "counter" | "recharge";
   status: "paid" | "reversed";
   customerName: string | null;
   tableName: string | null;
@@ -334,6 +351,7 @@ export interface BillList {
     cashPaise: number;
     upiPaise: number;
     creditPaise: number;
+    rechargePaise: number;
   };
   items: BillListItem[];
 }
@@ -355,4 +373,54 @@ export interface CounterTab {
   items: SessionItem[];
   itemCount: number;
   totalPaise: number;
+}
+
+// ---------------------------------------------------------------- Phase 5: membership (prepaid minutes)
+
+export interface MembershipPlan {
+  id: string;
+  name: string;
+  pricePaise: number;
+  minutes: number;
+  tableTypeId: string | null;
+  tableTypeName: string | null;
+  validityDays: number | null;
+  isActive: boolean;
+  sortOrder: number;
+}
+
+export interface Membership {
+  customerId: string;
+  totalMinutes: number;
+  minutes: {
+    tableTypeId: string | null;
+    tableTypeName: string | null;
+    minutes: number;
+    nextExpiry: string | null;
+  }[];
+  lots: {
+    id: string;
+    tableTypeName: string | null;
+    minutesGranted: number;
+    minutesRemaining: number;
+    expiresAt: string | null;
+    status: "active" | "expired" | "used";
+    source: "recharge" | "adjustment";
+    billId: string | null;
+    billNumber: string | null;
+    reason: string | null;
+    createdAt: string;
+  }[];
+  usage: {
+    id: number;
+    kind: "bill" | "adjustment" | "expiry" | "recharge_reversal";
+    minutes: number;
+    tableTypeName: string | null;
+    billId: string | null;
+    billNumber: string | null;
+    reason: string | null;
+    restoredAt: string | null;
+    createdAt: string;
+    createdByName: string | null;
+  }[];
 }

@@ -8,18 +8,23 @@ import {
   type TimeSummary,
 } from "./types.js";
 
-export const ENGINE_VERSION = "1.0.0";
+import { discounts as discountsStep } from "./discounts.js";
+
+export const ENGINE_VERSION = "1.3.0";
 
 /** Consecutive segments on the same table at the same rate, billed as one line. */
 export interface SegmentGroup {
   tableId: string;
   tableName: string;
+  tableTypeId: string | null;
   tableTypeName: string;
   ratePerHourPaise: number;
   seconds: number;
   /** Whole minutes from the cumulative split (sums exactly to actualMinutes). */
   actualMinutes: number;
   billedMinutes: number;
+  /** Billed minutes covered by free-minute lots: the group's first minutes. */
+  freeMinutes: number;
   parts: { startedAt: string; endedAt: string; seconds: number }[];
 }
 
@@ -30,6 +35,7 @@ export interface BillContext {
   time: TimeSummary | null;
   lines: BillLine[];
   adjustmentPaise: number;
+  freeMinutePlan: { lotId: string; minutes: number }[];
 }
 
 export interface BillStep {
@@ -68,11 +74,13 @@ export const normalizeSegments: BillStep = {
         ctx.groups.push({
           tableId: s.tableId,
           tableName: s.tableName,
+          tableTypeId: s.tableTypeId ?? null,
           tableTypeName: s.tableTypeName,
           ratePerHourPaise: s.ratePerHourPaise,
           seconds,
           actualMinutes: 0,
           billedMinutes: 0,
+          freeMinutes: 0,
           parts: [part],
         });
       }
@@ -158,11 +166,12 @@ export const tableCharge: BillStep = {
   name: "tableCharge",
   run(ctx) {
     ctx.groups.forEach((g, i) => {
-      const amount = roundDiv(g.billedMinutes * g.ratePerHourPaise, 60);
+      const paid = g.billedMinutes - g.freeMinutes;
+      const amount = roundDiv(paid * g.ratePerHourPaise, 60);
       const isLast = i === ctx.groups.length - 1;
       ctx.lines.push({
         lineType: "table",
-        description: `${g.tableTypeName} · ${g.tableName} · ${g.billedMinutes} min`,
+        description: `${g.tableTypeName} · ${g.tableName} · ${g.billedMinutes} min${g.freeMinutes ? ` (${g.freeMinutes} from membership)` : ""}`,
         quantity: 1,
         unitAmountPaise: amount,
         amountPaise: amount,
@@ -176,12 +185,77 @@ export const tableCharge: BillStep = {
           actualSeconds: g.seconds,
           actualMinutes: g.actualMinutes,
           billedMinutes: g.billedMinutes,
+          freeMinutes: g.freeMinutes,
+          paidMinutes: paid,
           extraMinutes: g.billedMinutes - g.actualMinutes,
           parts: g.parts,
           ...(isLast && ctx.time ? { rounding: ctx.time } : {}),
         },
       });
     });
+    const free = ctx.groups.reduce((s, g) => s + g.freeMinutes, 0);
+    if (free > 0) {
+      ctx.lines.push({
+        lineType: "free_minutes",
+        description: `Membership: ${free} min`,
+        quantity: 1,
+        unitAmountPaise: 0,
+        amountPaise: 0,
+        productId: null,
+        unitCostPaise: null,
+        meta: {
+          minutes: free,
+          lots: ctx.freeMinutePlan,
+          perSegment: ctx.groups.map((g) => ({
+            tableName: g.tableName,
+            tableTypeName: g.tableTypeName,
+            minutes: g.freeMinutes,
+          })),
+        },
+      });
+    }
+  },
+};
+
+/**
+ * Step: free minutes, after rounding and before pricing. Each segment group, in order, takes
+ * minutes from lots for its table type (or any table) that have not expired at `now`: the lot
+ * expiring first goes first, then the oldest. Produces a plan; the engine never changes lots.
+ */
+export const freeMinutes: BillStep = {
+  name: "freeMinutes",
+  run(ctx) {
+    const lots = (ctx.input.freeMinuteLots ?? [])
+      .filter(
+        (l) =>
+          l.minutesRemaining > 0 &&
+          (l.expiresAt === null || Date.parse(l.expiresAt) > ctx.now.getTime()),
+      )
+      .map((l) => ({ ...l, left: l.minutesRemaining }))
+      .sort(
+        (a, b) =>
+          (a.expiresAt === null ? Infinity : Date.parse(a.expiresAt)) -
+            (b.expiresAt === null ? Infinity : Date.parse(b.expiresAt)) ||
+          a.createdAt.localeCompare(b.createdAt) ||
+          a.id.localeCompare(b.id),
+      );
+    if (!lots.length) return;
+    const used = new Map<string, number>();
+    for (const g of ctx.groups) {
+      let need = g.billedMinutes;
+      for (const l of lots) {
+        if (need <= 0) break;
+        if (l.left <= 0 || (l.tableTypeId !== null && l.tableTypeId !== g.tableTypeId)) continue;
+        const take = Math.min(need, l.left);
+        l.left -= take;
+        need -= take;
+        g.freeMinutes += take;
+        used.set(l.id, (used.get(l.id) ?? 0) + take);
+      }
+    }
+    ctx.freeMinutePlan = lots
+      .filter((l) => used.has(l.id))
+      .map((l) => ({ lotId: l.id, minutes: used.get(l.id)! }));
   },
 };
 
@@ -248,11 +322,13 @@ export const adjustment: BillStep = {
   },
 };
 
-/** Steps in order. Later phases insert steps (discounts, free minutes, wallet) into this list. */
+/** Steps in order. Later phases insert steps (discounts, free minutes) into this list. */
 export const DEFAULT_STEPS: readonly BillStep[] = [
   normalizeSegments,
   roundTime,
+  freeMinutes,
   tableCharge,
+  discountsStep,
   itemLines,
   adjustment,
 ];
@@ -263,24 +339,38 @@ export function computeBill(
   steps: readonly BillStep[] = DEFAULT_STEPS,
 ): BillResult {
   const now = input.now instanceof Date ? input.now : new Date(input.now);
-  const ctx: BillContext = { input, now, groups: [], time: null, lines: [], adjustmentPaise: 0 };
+  const ctx: BillContext = {
+    input,
+    now,
+    groups: [],
+    time: null,
+    lines: [],
+    adjustmentPaise: 0,
+    freeMinutePlan: [],
+  };
   for (const step of steps) step.run(ctx);
 
   const sum = (t: string) =>
     ctx.lines.filter((l) => l.lineType === t).reduce((s, l) => s + l.amountPaise, 0);
   const tableChargePaise = sum("table");
+  const discountPaise = sum("discount");
   const itemsTotalPaise = sum("item");
   const subtotalPaise = ctx.lines
     .filter((l) => l.lineType !== "adjustment")
     .reduce((s, l) => s + l.amountPaise, 0);
+  const totalPaise = subtotalPaise + ctx.adjustmentPaise;
+
   return {
     engineVersion: ENGINE_VERSION,
     lines: ctx.lines,
     time: ctx.time,
     tableChargePaise,
+    discountPaise,
     itemsTotalPaise,
     subtotalPaise,
     adjustmentPaise: ctx.adjustmentPaise,
-    totalPaise: subtotalPaise + ctx.adjustmentPaise,
+    totalPaise,
+    freeMinutesUsed: ctx.freeMinutePlan.reduce((s, p) => s + p.minutes, 0),
+    freeMinutePlan: ctx.freeMinutePlan,
   };
 }

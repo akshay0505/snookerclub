@@ -2,6 +2,7 @@
 
 import { parseRupeesToPaise } from "@snooker/billing-engine";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Ticket } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback, useState } from "react";
 import { api } from "@/lib/api";
@@ -19,6 +20,7 @@ import { Dialog, DialogContent } from "../ui/dialog";
 import { Input } from "../ui/input";
 import { Field } from "../ui/label";
 import { Select } from "../ui/select";
+import { Switch } from "../ui/switch";
 import { PageSpinner } from "../ui/spinner";
 import { toast } from "../ui/toaster";
 
@@ -28,6 +30,13 @@ type Preview = {
   customerName: string;
   /** Present only for a saved customer: credit is offered then. */
   credit: CreditInfo | null;
+  /** Present when the customer has membership minutes this table can use. */
+  membership: {
+    customerId: string;
+    availableMinutes: number;
+    usableMinutes: number;
+    applied: boolean;
+  } | null;
   preview: BillEstimate;
 };
 
@@ -94,13 +103,19 @@ export function CloseDialog({ sessionId, onClose }: { sessionId: string; onClose
   const [pay, setPay] = useState<PaymentState>({ payments: [], remainingPaise: 0, valid: false });
   const onPay = useCallback((s: PaymentState) => setPay(s), []);
 
-  const adjQuery =
-    adjustment && adjustment.reason.trim().length >= 3
-      ? `?adjustmentPaise=${adjustment.amountPaise}&adjustmentReason=${encodeURIComponent(adjustment.reason)}`
-      : "";
+  // Membership minutes are applied only when staff switch this on.
+  const [useMembership, setUseMembership] = useState(false);
+  const adjOn = !!adjustment && adjustment.reason.trim().length >= 3;
+  const params = new URLSearchParams();
+  if (adjOn) {
+    params.set("adjustmentPaise", String(adjustment.amountPaise));
+    params.set("adjustmentReason", adjustment.reason);
+  }
+  if (useMembership) params.set("useMembership", "1");
+  const query = params.size ? `?${params}` : "";
   const preview = useQuery({
-    queryKey: ["bill-preview", sessionId, adjQuery],
-    queryFn: () => api<Preview>(`/sessions/${sessionId}/bill-preview${adjQuery}`),
+    queryKey: ["bill-preview", sessionId, query],
+    queryFn: () => api<Preview>(`/sessions/${sessionId}/bill-preview${query}`),
     refetchInterval: 30_000,
     placeholderData: (prev) => prev,
   });
@@ -108,7 +123,8 @@ export function CloseDialog({ sessionId, onClose }: { sessionId: string; onClose
   const body = {
     version: preview.data?.version,
     payments: pay.payments,
-    adjustment: adjQuery ? adjustment : null,
+    adjustment: adjOn ? adjustment : null,
+    useMembership: useMembership && !!preview.data?.membership?.applied,
   };
   const idem = useIdempotencyKey(body);
 
@@ -149,6 +165,28 @@ export function CloseDialog({ sessionId, onClose }: { sessionId: string; onClose
           )
         ) : (
           <div className="grid gap-4">
+            {preview.data?.membership && (
+              <label
+                className="flex items-center justify-between gap-3 rounded-md border border-primary/40 bg-accent/40 p-3"
+                htmlFor="use-membership"
+              >
+                <span className="grid gap-0.5">
+                  <span className="flex items-center gap-2 font-semibold">
+                    <Ticket className="size-4 text-primary" aria-hidden /> Use membership
+                  </span>
+                  <span className="text-xs text-muted-foreground">
+                    {preview.data.membership.availableMinutes} min left · covers{" "}
+                    {preview.data.membership.usableMinutes} min of this table
+                  </span>
+                </span>
+                <Switch
+                  id="use-membership"
+                  aria-label="Use membership"
+                  checked={useMembership}
+                  onCheckedChange={setUseMembership}
+                />
+              </label>
+            )}
             <BillLines lines={p.lines} />
             <div className="flex items-baseline justify-between border-t pt-3">
               <span className="text-lg font-semibold">Total</span>

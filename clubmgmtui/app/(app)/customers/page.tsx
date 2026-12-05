@@ -3,10 +3,11 @@
 import { useQuery } from "@tanstack/react-query";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { FileUp, Search, Users } from "lucide-react";
+import { FileUp, Search, UserPlus, Users } from "lucide-react";
 import { Suspense, useState } from "react";
 import { PageHeader } from "@/components/app-shell";
 import { CreditSummaryCard } from "@/components/customers/credit-summary-card";
+import { NewCustomerDialog } from "@/components/customers/new-customer-dialog";
 import { Money } from "@/components/money";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -25,6 +26,7 @@ function CustomersList() {
   const [q, setQ] = useState("");
   const [owes, setOwes] = useState(initialDues);
   const [inactive, setInactive] = useState(false);
+  const [adding, setAdding] = useState(false);
   const params = new URLSearchParams({ q, limit: "100" });
   if (owes) params.set("hasDues", "1");
   if (inactive) params.set("includeInactive", "1");
@@ -40,11 +42,16 @@ function CustomersList() {
         title="Customers"
         text="Who owes what. Tap a customer to settle or see their history."
         action={
-          me?.role === "admin" && (
-            <Link href="/customers/import/" className={buttonVariants({ variant: "outline" })}>
-              <FileUp /> Import balances
-            </Link>
-          )
+          <div className="flex flex-wrap gap-2">
+            {me?.role === "admin" && (
+              <Link href="/customers/import/" className={buttonVariants({ variant: "outline" })}>
+                <FileUp /> Import balances
+              </Link>
+            )}
+            <Button onClick={() => setAdding(true)}>
+              <UserPlus /> New customer
+            </Button>
+          </div>
         }
       />
       <div className="grid gap-4 lg:grid-cols-[1fr_20rem]">
@@ -99,7 +106,11 @@ function CustomersList() {
             <EmptyState
               icon={Users}
               title={owes ? "Nobody owes money" : "No customers found"}
-              text="Customers are added from the start-table or counter screens."
+              text={
+                q.trim()
+                  ? `Nobody matches "${q.trim()}". Add them with New customer.`
+                  : "Add one with New customer, or from the start-table and counter screens."
+              }
             />
           ) : (
             <Card className="divide-y" role="region" aria-label="Customer list">
@@ -131,6 +142,7 @@ function CustomersList() {
           <CreditSummaryCard />
         </aside>
       </div>
+      {adding && <NewCustomerDialog initialName={q.trim()} onClose={() => setAdding(false)} />}
     </>
   );
 }

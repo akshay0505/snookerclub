@@ -6,6 +6,9 @@ import { writeAudit, type Actor } from "../audit/audit.js";
 import { catalogRepo } from "../catalog/catalog.repo.js";
 import { customersRepo } from "../customers/customers.js";
 import { loadSession, sessionView } from "./billing-input.js";
+import { ruleAppliesAt } from "@snooker/billing-engine";
+import { activeDiscountRules } from "../discounts/discounts.rules.js";
+import { settingsRepo } from "../settings/settings.repo.js";
 import { deductStock, reverseStock } from "../stock/ledger.js";
 import { sessionsRepo } from "./sessions.repo.js";
 
@@ -56,7 +59,7 @@ export function createSessionsService(deps: { db: Db; now: () => Date }) {
     const at = now();
     return {
       serverNow: at.toISOString(),
-      session: sessionView(await loadSession(db, s), role, at),
+      session: sessionView(await loadSession(db, s, at), role, at),
     };
   }
 
@@ -241,6 +244,33 @@ export function createSessionsService(deps: { db: Db; now: () => Date }) {
       });
     },
 
+    /**
+     * Who pays this table. Often decided at the end ("the loser pays"), so it can change any
+     * time before close. Membership minutes and credit then follow the new customer.
+     */
+    setCustomer(
+      id: string,
+      v: { customerId: string | null; walkInName: string | null; version?: number },
+      actor: Actor,
+      role: Role,
+    ) {
+      return mutate(id, actor, role, "session.customer_change", async (tx, s) => {
+        assertEditable(s);
+        assertVersion(s, v.version);
+        if (v.customerId && !(await customersRepo.findById(tx, v.customerId))?.isActive)
+          throw unprocessable("UNKNOWN_CUSTOMER", "Customer not found or no longer active");
+        const next = {
+          customerId: v.customerId,
+          walkInName: v.customerId ? null : v.walkInName?.trim() || null,
+        };
+        await sessionsRepo.update(tx, s.id, next);
+        return {
+          before: { customerId: s.customerId, walkInName: s.walkInName },
+          after: next,
+        };
+      });
+    },
+
     editStartTime(
       id: string,
       v: { startedAt: Date; reason: string; version: number },
@@ -347,7 +377,7 @@ export function createSessionsService(deps: { db: Db; now: () => Date }) {
       const at = now();
       const rows = await sessionsRepo.listByStatus(db, ["reopened"]);
       const items = await Promise.all(
-        rows.map(async (s) => sessionView(await loadSession(db, s), role, at)),
+        rows.map(async (s) => sessionView(await loadSession(db, s, at), role, at)),
       );
       return { serverNow: at.toISOString(), items };
     },
@@ -361,6 +391,8 @@ export function createSessionsService(deps: { db: Db; now: () => Date }) {
       ]);
       const types = new Map((await catalogRepo.listTableTypes(db)).map((t) => [t.id, t]));
       const byTable = new Map(live.map((s) => [s.tableId, s]));
+      const rules = await activeDiscountRules(db);
+      const { timezone } = await settingsRepo.get(db);
       const rows = await Promise.all(
         tables.map(async ({ table, typeName }) => {
           const s = byTable.get(table.id);
@@ -368,7 +400,7 @@ export function createSessionsService(deps: { db: Db; now: () => Date }) {
           const ratePerHourPaise = (await catalogRepo.rateAt(db, table.tableTypeId, at)) ?? null;
           let session = null;
           if (s) {
-            const v = sessionView(await loadSession(db, s), role, at);
+            const v = sessionView(await loadSession(db, s, at), role, at);
             session = {
               id: v.id,
               status: v.status,
@@ -380,6 +412,9 @@ export function createSessionsService(deps: { db: Db; now: () => Date }) {
               itemCount: v.items.reduce((n, i) => n + i.quantity, 0),
               itemsTotalPaise: v.estimate?.itemsTotalPaise ?? 0,
               tableChargePaise: v.estimate?.tableChargePaise ?? 0,
+              discountPaise: v.estimate?.discountPaise ?? 0,
+              /** Member badge: membership minutes usable on this table, applied only at close. */
+              membershipMinutes: v.membershipMinutes,
               billedMinutes: v.estimate?.time?.billedMinutes ?? 0,
               actualSeconds: v.estimate?.time?.actualSeconds ?? 0,
               totalPaise: v.estimate?.totalPaise ?? 0,
@@ -391,6 +426,15 @@ export function createSessionsService(deps: { db: Db; now: () => Date }) {
             tableTypeId: table.tableTypeId,
             tableTypeName: typeName,
             ratePerHourPaise,
+            /** Names of offers running on this table right now (no values: fine for workers). */
+            offerNames: rules
+              .filter((r) =>
+                ruleAppliesAt(r, at, timezone, {
+                  tableId: table.id,
+                  tableTypeId: table.tableTypeId,
+                }),
+              )
+              .map((r) => r.name),
             rounding: type
               ? {
                   stepMinutes: type.roundingStepMinutes,

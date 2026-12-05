@@ -11,7 +11,10 @@ import { Field } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { PageSpinner } from "@/components/ui/spinner";
 import { toast } from "@/components/ui/toaster";
+import { parseRupeesToPaise } from "@snooker/billing-engine";
+import { paiseToText, RupeeInput } from "@/components/rupee-input";
 import { api, ApiError } from "@/lib/api";
+import { errorText } from "@/lib/errors";
 import { settingsKey, useSettings } from "@/lib/auth";
 import type { ClubSettings } from "@/lib/types";
 
@@ -147,6 +150,117 @@ function SettingsForm({ initial }: { initial: ClubSettings }) {
   );
 }
 
+/** Dashboard settings: opening hours (for utilisation), overdue days and the credit target. */
+function DashboardSettingsForm({ initial }: { initial: ClubSettings }) {
+  const qc = useQueryClient();
+  const [open24, setOpen24] = useState(!initial.openingTime);
+  const [opening, setOpening] = useState(initial.openingTime ?? "10:00");
+  const [closing, setClosing] = useState(initial.closingTime ?? "23:00");
+  const [overdue, setOverdue] = useState(String(initial.creditOverdueDays ?? 15));
+  const [target, setTarget] = useState(
+    initial.creditTargetPaise === null || initial.creditTargetPaise === undefined
+      ? ""
+      : paiseToText(initial.creditTargetPaise),
+  );
+  const targetPaise = target.trim() ? parseRupeesToPaise(target) : null;
+  const save = useMutation({
+    mutationFn: () =>
+      api<{ settings: ClubSettings }>("/settings", {
+        method: "PATCH",
+        body: {
+          openingHours: open24 ? null : { opening, closing },
+          creditOverdueDays: Number(overdue),
+          creditTargetPaise: targetPaise,
+        },
+      }),
+    onSuccess: ({ settings }) => {
+      qc.setQueryData(settingsKey, settings);
+      qc.invalidateQueries({ queryKey: ["dashboard"] });
+      toast.success("Dashboard settings saved");
+    },
+  });
+  return (
+    <Card className="mt-6 max-w-xl p-5">
+      <h2 className="mb-4 font-semibold">Dashboard</h2>
+      <form
+        className="grid gap-5"
+        onSubmit={(e) => {
+          e.preventDefault();
+          save.mutate();
+        }}
+      >
+        <label className="flex min-h-11 items-center justify-between gap-3 rounded-md border px-3 py-2 text-sm font-medium">
+          <span>
+            Open 24 hours
+            <span className="block text-xs font-normal text-muted-foreground">
+              Table use (utilisation) is measured against your opening hours.
+            </span>
+          </span>
+          <input
+            type="checkbox"
+            className="size-5 shrink-0 accent-[var(--primary)]"
+            checked={open24}
+            onChange={(e) => setOpen24(e.target.checked)}
+          />
+        </label>
+        {!open24 && (
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Opens at" htmlFor="opening">
+              <Input
+                id="opening"
+                type="time"
+                value={opening}
+                onChange={(e) => setOpening(e.target.value)}
+              />
+            </Field>
+            <Field label="Closes at" htmlFor="closing">
+              <Input
+                id="closing"
+                type="time"
+                value={closing}
+                onChange={(e) => setClosing(e.target.value)}
+              />
+            </Field>
+          </div>
+        )}
+        <Field
+          label="Credit is overdue after (days)"
+          htmlFor="overdueDays"
+          hint="Unpaid credit older than this shows as overdue in the Credit Recovery Centre."
+        >
+          <Input
+            id="overdueDays"
+            inputMode="numeric"
+            value={overdue}
+            onChange={(e) => setOverdue(e.target.value.replace(/\D/g, ""))}
+          />
+        </Field>
+        <Field
+          label="Credit target (optional)"
+          htmlFor="creditTarget"
+          hint="Keep total outstanding credit below this. Leave empty for no target."
+          error={target.trim() && targetPaise === null ? "Enter a rupee amount" : undefined}
+        >
+          <RupeeInput id="creditTarget" value={target} onChange={setTarget} />
+        </Field>
+        {save.error && (
+          <p className="text-sm text-destructive" role="alert">
+            {errorText(save.error)}
+          </p>
+        )}
+        <Button
+          type="submit"
+          loading={save.isPending}
+          disabled={!overdue || (!!target.trim() && targetPaise === null)}
+          className="justify-self-start"
+        >
+          Save dashboard settings
+        </Button>
+      </form>
+    </Card>
+  );
+}
+
 function SettingsScreen() {
   const { data, isPending, error } = useSettings();
   return (
@@ -160,7 +274,10 @@ function SettingsScreen() {
       ) : error ? (
         <p className="text-destructive">{error.message}</p>
       ) : (
-        <SettingsForm key={data.updatedAt} initial={data} />
+        <>
+          <SettingsForm key={data.updatedAt} initial={data} />
+          <DashboardSettingsForm key={`d-${data.updatedAt}`} initial={data} />
+        </>
       )}
     </>
   );

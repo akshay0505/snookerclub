@@ -64,7 +64,7 @@ export function PaymentEntry({
   }, [cashPaise, upiPaise, creditPaise, upiRef, remaining, parsedOk, overLimit, onChange]);
 
   const all = (method: "cash" | "upi" | "credit") => {
-    const text = totalPaise ? paiseToText(totalPaise) : "";
+    const text = totalPaise > 0 ? paiseToText(totalPaise) : "";
     setCash(method === "cash" ? text : "");
     setUpi(method === "upi" ? text : "");
     setOnCredit(method === "credit" ? text : "");

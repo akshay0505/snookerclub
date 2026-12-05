@@ -55,12 +55,13 @@ export default function BillsPage() {
         <p className="text-destructive">{errorText(error)}</p>
       ) : (
         <>
-          <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-5">
+          <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
             {[
-              { label: "Total", paise: data.summary.totalPaise, strong: true },
+              { label: "Sales", paise: data.summary.totalPaise, strong: true },
               { label: "Cash", paise: data.summary.cashPaise },
               { label: "UPI", paise: data.summary.upiPaise },
               { label: "On credit", paise: data.summary.creditPaise ?? 0 },
+              { label: "Memberships", paise: data.summary.rechargePaise ?? 0 },
             ].map((s) => (
               <Card key={s.label} className="p-3">
                 <p className="text-xs text-muted-foreground">{s.label}</p>
@@ -101,7 +102,11 @@ export default function BillsPage() {
                         <p className="flex flex-wrap items-center gap-2 font-semibold">
                           {b.billNumber}
                           <span className="font-normal text-muted-foreground">
-                            {b.kind === "counter" ? "Counter" : b.tableName}
+                            {b.kind === "counter"
+                              ? "Counter"
+                              : b.kind === "recharge"
+                                ? "Recharge"
+                                : b.tableName}
                           </span>
                           {b.status === "reversed" && <Badge variant="destructive">Reopened</Badge>}
                         </p>

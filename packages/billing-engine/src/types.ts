@@ -13,6 +13,8 @@ export interface RoundingRule {
 export interface SegmentInput {
   tableId: string;
   tableName: string;
+  /** Needed only for discount rules scoped to a table type. */
+  tableTypeId?: string | null;
   tableTypeName: string;
   ratePerHourPaise: number;
   startedAt: Date | string;
@@ -33,6 +35,47 @@ export interface AdjustmentInput {
   reason: string;
 }
 
+export type DiscountType = "percent" | "flat" | "rate_override";
+export type DiscountScope = "all" | "table_type" | "table";
+
+/**
+ * A time-and-table discount rule. Times are club-local "HH:MM". A window whose end is before
+ * its start crosses midnight and belongs to the day it starts on. "00:00" to "24:00" is the whole
+ * day. Days: 0 = Sunday … 6 = Saturday.
+ */
+export interface DiscountRule {
+  id: string;
+  name: string;
+  type: DiscountType;
+  /** percent: 20% = 2000. */
+  percentBasisPoints: number | null;
+  flatAmountPaise: number | null;
+  overrideRatePerHourPaise: number | null;
+  scope: DiscountScope;
+  tableTypeId: string | null;
+  tableId: string | null;
+  daysOfWeek: number[];
+  startTime: string;
+  endTime: string;
+  /** Inclusive club-local dates (YYYY-MM-DD), judged on the day the window starts. */
+  validFrom: string | null;
+  validTo: string | null;
+  isActive: boolean;
+  /** Breaks ties: the earlier rule wins. */
+  createdAt: string;
+}
+
+/** Prepaid free minutes held by a member. tableTypeId null = any table. */
+export interface FreeMinuteLot {
+  id: string;
+  tableTypeId: string | null;
+  minutesRemaining: number;
+  /** ISO time; null = never expires. A lot expired at `now` is not used. */
+  expiresAt: string | null;
+  /** Breaks ties after expiry: the older lot is used first. */
+  createdAt: string;
+}
+
 export interface BillInput {
   /** The engine never reads a clock. Running segments are clipped to this time. */
   now: Date | string;
@@ -40,9 +83,15 @@ export interface BillInput {
   rounding: RoundingRule | null;
   items: ItemInput[];
   adjustment?: AdjustmentInput | null;
+  /** Rules to consider (only the single best one applies). Omit or [] for none. */
+  discounts?: DiscountRule[];
+  /** Club time zone, used for discount windows. Defaults to Asia/Kolkata. */
+  timeZone?: string;
+  /** Member's free-minute lots, when staff chose to apply the membership. Omit for none. */
+  freeMinuteLots?: FreeMinuteLot[];
 }
 
-export type LineType = "table" | "item" | "adjustment";
+export type LineType = "table" | "free_minutes" | "discount" | "item" | "adjustment";
 
 export interface BillLine {
   lineType: LineType;
@@ -74,10 +123,15 @@ export interface BillResult {
   lines: BillLine[];
   time: TimeSummary | null;
   tableChargePaise: number;
+  /** Zero or negative. */
+  discountPaise: number;
   itemsTotalPaise: number;
   subtotalPaise: number;
   adjustmentPaise: number;
   totalPaise: number;
+  /** Free minutes this bill takes, and from which lots (the service applies this plan). */
+  freeMinutesUsed: number;
+  freeMinutePlan: { lotId: string; minutes: number }[];
 }
 
 export type BillingErrorCode =

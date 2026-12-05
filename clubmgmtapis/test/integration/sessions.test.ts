@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
-import { createUser, loginAs, resetDb, seedMasters, setupTestApp } from "../helpers.js";
+import { createUser, loginAs, newKey, resetDb, seedMasters, setupTestApp } from "../helpers.js";
 
 const ctx = setupTestApp();
 afterAll(() => ctx.pool.end());
@@ -324,5 +324,85 @@ describe("board", () => {
       totalPaise: 43_500,
     });
     expect(board.tables[1].session.segments).toHaveLength(1);
+  });
+});
+
+describe("changing who pays", () => {
+  it("switches the customer before close; the bill, credit and audit follow the new payer", async () => {
+    const w = await loginAs(ctx.app, "ravi");
+    const a = await loginAs(ctx.app, "boss");
+    const mk = async (name: string) =>
+      (await w.post("/api/v1/customers", { name, ignoreDuplicates: true })).body.customer as {
+        id: string;
+      };
+    const winner = await mk("Winner Wasim");
+    const loser = await mk("Loser Lalit");
+    const s = await start(w, m.t1.id, { customerId: winner.id });
+    ctx.clock.advanceMinutes(60);
+
+    // Stale screens are refused; both a customer and a walk-in name at once is invalid.
+    const stale = await w.patch(`/api/v1/sessions/${s.id}/customer`, {
+      customerId: loser.id,
+      version: 99,
+    });
+    expect(stale.body.error.code).toBe("VERSION_MISMATCH");
+    expect(
+      (
+        await w.patch(`/api/v1/sessions/${s.id}/customer`, {
+          customerId: loser.id,
+          walkInName: "x",
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await w.patch(`/api/v1/sessions/${s.id}/customer`, {
+          customerId: "00000000-0000-4000-8000-000000000000",
+        })
+      ).body.error.code,
+    ).toBe("UNKNOWN_CUSTOMER");
+
+    // To a walk-in name and then to the loser.
+    const walk = await w.patch(`/api/v1/sessions/${s.id}/customer`, {
+      walkInName: "Guest",
+      version: 1,
+    });
+    expect(walk.status).toBe(200);
+    expect(walk.body.session).toMatchObject({
+      customer: null,
+      customerName: "Guest",
+      version: 2,
+    });
+    const ok = await w.patch(`/api/v1/sessions/${s.id}/customer`, {
+      customerId: loser.id,
+      version: 2,
+    });
+    expect(ok.body.session).toMatchObject({
+      customer: expect.objectContaining({ id: loser.id }),
+      customerName: "Loser Lalit",
+    });
+
+    const preview = (await w.get(`/api/v1/sessions/${s.id}/bill-preview`)).body;
+    expect(preview.credit.customerId).toBe(loser.id);
+    const close = await w.postIdem(`/api/v1/sessions/${s.id}/close`, newKey(), {
+      version: preview.version,
+      payments: [{ method: "credit", amountPaise: 30_000 }],
+    });
+    expect(close.status).toBe(201);
+    expect(close.body.bill.customerName).toBe("Loser Lalit");
+    const dueOf = async (id: string) =>
+      (await w.get(`/api/v1/customers/${id}`)).body.customer.duePaise as number;
+    expect(await dueOf(loser.id)).toBe(30_000);
+    expect(await dueOf(winner.id)).toBe(0);
+
+    // Closed sessions cannot change hands.
+    const late = await w.patch(`/api/v1/sessions/${s.id}/customer`, { customerId: winner.id });
+    expect(late.body.error.code).toBe("SESSION_ALREADY_CLOSED");
+
+    const audit = (await a.get(`/api/v1/audit-logs?entityType=session&entityId=${s.id}`)).body
+      .items;
+    const changes = audit.filter((e: { action: string }) => e.action === "session.customer_change");
+    expect(changes).toHaveLength(2);
+    expect(changes[0].after).toEqual({ customerId: loser.id, walkInName: null });
   });
 });

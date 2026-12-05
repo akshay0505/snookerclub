@@ -1,3 +1,4 @@
+/** Empty = the API is on this same site (production, through the Cloudflare /api proxy). */
 export const API_BASE_URL = (
   process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:4000"
 ).replace(/\/$/, "");
