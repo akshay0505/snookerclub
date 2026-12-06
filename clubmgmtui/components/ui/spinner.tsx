@@ -11,3 +11,13 @@ export function PageSpinner({ label = "Loading" }: { label?: string }) {
     </div>
   );
 }
+
+/** A small inline spinner for a card or section that is still loading. */
+export function Spinner({ label = "Loading" }: { label?: string }) {
+  return (
+    <div className="flex justify-center py-4 text-muted-foreground" role="status">
+      <Loader2 className="size-5 animate-spin" aria-hidden />
+      <span className="sr-only">{label}</span>
+    </div>
+  );
+}

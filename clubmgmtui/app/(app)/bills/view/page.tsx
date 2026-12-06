@@ -14,6 +14,7 @@ import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Field } from "@/components/ui/label";
 import { PageSpinner } from "@/components/ui/spinner";
+import { toast } from "@/components/ui/toaster";
 import { api } from "@/lib/api";
 import { useMe, useSettings } from "@/lib/auth";
 import { errorText } from "@/lib/errors";
@@ -27,14 +28,20 @@ function ReopenDialog({ bill, onClose }: { bill: Bill; onClose: () => void }) {
   const [reason, setReason] = useState("");
   const reopen = useMutation({
     mutationFn: () =>
-      api<{ bill: Bill; sessionId: string | null }>(`/bills/${bill.id}/reopen`, {
-        method: "POST",
-        body: { reason },
-      }),
-    onSuccess: ({ sessionId }) => {
+      api<{ bill: Bill; sessionId: string | null; closedDayWarning: string | null }>(
+        `/bills/${bill.id}/reopen`,
+        {
+          method: "POST",
+          body: { reason },
+        },
+      ),
+    onSuccess: ({ sessionId, closedDayWarning }) => {
+      if (closedDayWarning) toast.warning(closedDayWarning);
+      qc.invalidateQueries({ queryKey: ["dashboard"] });
       qc.invalidateQueries({ queryKey: ["bills"] });
       qc.invalidateQueries({ queryKey: keys.bill(bill.id) });
       qc.invalidateQueries({ queryKey: keys.reopened });
+      qc.invalidateQueries({ queryKey: ["membership"] });
       onClose();
       if (sessionId) router.push(`/sessions/view/?id=${sessionId}`);
     },
@@ -46,7 +53,9 @@ function ReopenDialog({ bill, onClose }: { bill: Bill; onClose: () => void }) {
         description={
           bill.kind === "session"
             ? "The bill and its payments are reversed. The session returns for correction and must be closed again."
-            : "The bill and its payments are reversed. Make a new counter sale if needed."
+            : bill.kind === "recharge"
+              ? "The membership is cancelled and its minutes removed. Refused once any of them has been played."
+              : "The bill and its payments are reversed. Make a new counter sale if needed."
         }
       >
         <form
@@ -56,6 +65,15 @@ function ReopenDialog({ bill, onClose }: { bill: Bill; onClose: () => void }) {
             reopen.mutate();
           }}
         >
+          {bill.dayClosed && (
+            <p
+              className="rounded-md border border-warning/40 bg-warning/10 p-3 text-sm text-warning"
+              role="alert"
+            >
+              {bill.businessDate} is already closed. Reopening this bill changes that day&apos;s
+              cash; reopen and close the day again afterwards.
+            </p>
+          )}
           <Field label="Reason" htmlFor="reopen-reason">
             <Input
               id="reopen-reason"
@@ -115,7 +133,11 @@ function BillScreen({ id }: { id: string }) {
         <div className="grid gap-1 text-sm text-muted-foreground">
           <p>
             <span className="font-medium text-foreground">{b.customerName ?? "Walk-in"}</span> ·{" "}
-            {b.kind === "counter" ? "Counter sale" : "Table session"}
+            {b.kind === "counter"
+              ? "Counter sale"
+              : b.kind === "recharge"
+                ? "Membership recharge"
+                : "Table session"}
           </p>
           <p>
             Closed {formatDateTime(b.closedAt, tz)} by {b.closedByName} · business date{" "}

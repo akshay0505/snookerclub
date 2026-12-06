@@ -8,9 +8,23 @@ import { writeAudit, type Actor } from "../audit/audit.js";
 import { catalogRepo } from "../catalog/catalog.repo.js";
 import { customersRepo } from "../customers/customers.js";
 import { settingsRepo } from "../settings/settings.repo.js";
-import { engineInput, loadSession, billResultFor } from "../sessions/billing-input.js";
+import {
+  engineInput,
+  lineForWorker,
+  loadSession,
+  membershipMinutesFor,
+  billResultFor,
+} from "../sessions/billing-input.js";
 import { assertEditable, assertVersion } from "../sessions/sessions.service.js";
 import { sessionsRepo } from "../sessions/sessions.repo.js";
+import { isDayClosed } from "../dashboard/closing.js";
+import { deductStock, reverseStock } from "../stock/ledger.js";
+import { chargeCredit, dueOf, lockCustomer, reverseBillCredit } from "../credit/credit-ledger.js";
+import {
+  applyFreeMinutePlan,
+  restoreBillMinutes,
+  reverseRecharge,
+} from "../membership/minutes-ledger.js";
 import { billsRepo } from "./bills.repo.js";
 
 export interface PaymentInput {
@@ -55,7 +69,7 @@ export async function saveBill(
   tx: Tx,
   v: {
     result: BillResult;
-    kind: "session" | "counter";
+    kind: "session" | "counter" | "recharge";
     sessionId: string | null;
     counterOrderId?: string | null;
     customerId: string | null;
@@ -111,17 +125,28 @@ export async function saveBill(
       receivedAt: v.at,
     })),
   );
+  // Pay later: the credit part goes on the customer's account, limit-checked, in this transaction.
+  await chargeCredit(tx, {
+    customerId: v.customerId,
+    amountPaise: v.payments
+      .filter((p) => p.method === "credit")
+      .reduce((s, p) => s + p.amountPaise, 0),
+    billId: bill.id,
+    at: v.at,
+    actorId: v.actor.userId,
+  });
   return bill;
 }
 
 /** Plain JSON for a bill. Workers never see cost. */
 export async function billViewOf(ex: Executor, bill: Bill, role: Role) {
-  const [lines, pays, closedByName, reversedByName] = await Promise.all([
-    billsRepo.lines(ex, bill.id),
-    billsRepo.payments(ex, [bill.id]),
-    billsRepo.userName(ex, bill.closedBy),
-    billsRepo.userName(ex, bill.reversedBy),
-  ]);
+  // Sequential on purpose: `ex` may be a transaction, and one connection runs one query at a time.
+  const lines = await billsRepo.lines(ex, bill.id);
+  const pays = await billsRepo.payments(ex, [bill.id]);
+  const closedByName = await billsRepo.userName(ex, bill.closedBy);
+  const reversedByName = await billsRepo.userName(ex, bill.reversedBy);
+  // Admins are warned before reopening a bill on a day whose cash is already closed.
+  const dayClosed = role === "admin" ? await isDayClosed(ex, bill.businessDate) : false;
   return {
     id: bill.id,
     billNumber: bill.billNumber,
@@ -142,6 +167,7 @@ export async function billViewOf(ex: Executor, bill: Bill, role: Role) {
     reversedAt: bill.reversedAt?.toISOString() ?? null,
     reversedByName,
     reverseReason: bill.reverseReason,
+    dayClosed,
     lines: lines.map((l) => ({
       id: l.id,
       lineType: l.lineType,
@@ -151,7 +177,7 @@ export async function billViewOf(ex: Executor, bill: Bill, role: Role) {
       amountPaise: l.amountPaise,
       productId: l.productId,
       ...(role === "admin" ? { unitCostPaise: l.unitCostPaise } : {}),
-      meta: l.meta,
+      meta: role === "admin" ? l.meta : lineForWorker(l).meta,
     })),
     payments: pays.map(({ payment: p, receivedByName }) => ({
       id: p.id,
@@ -176,25 +202,64 @@ export function createBillingService(deps: { db: Db; now: () => Date }) {
   const billView = billViewOf;
 
   return {
-    async preview(sessionId: string, role: Role, adjustment?: AdjustmentBody | null) {
+    async preview(
+      sessionId: string,
+      role: Role,
+      adjustment?: AdjustmentBody | null,
+      useMembership = false,
+    ) {
       checkAdjustmentAllowed(role, adjustment);
       const s = await sessionsRepo.find(db, sessionId);
       if (!s) throw notFound("Session");
       assertEditable(s);
       const at = now();
-      const loaded = await loadSession(db, s);
-      const result = runEngine(() => computeBill(engineInput(loaded, at, adjustment)));
+      const loaded = await loadSession(db, s, at);
+      const result = runEngine(() =>
+        computeBill(engineInput(loaded, at, adjustment, useMembership)),
+      );
+      const available = membershipMinutesFor(loaded);
+      // How many minutes applying the membership would cover, whether or not it is applied now.
+      const usable = available
+        ? useMembership
+          ? result.freeMinutesUsed
+          : runEngine(() => computeBill(engineInput(loaded, at, adjustment, true))).freeMinutesUsed
+        : 0;
+      const c = s.customerId ? await customersRepo.findById(db, s.customerId) : undefined;
       return {
         serverNow: at.toISOString(),
         version: s.version,
         customerName: loaded.customerName,
+        /** Set only for a saved, active customer: the pay step offers credit only then. */
+        credit: c?.isActive
+          ? {
+              customerId: c.id,
+              customerName: c.name,
+              duePaise: await dueOf(db, c.id),
+              limitPaise: c.creditLimitPaise,
+            }
+          : null,
+        /** Set when the customer has membership minutes for this table: the pay step offers them. */
+        membership:
+          c?.isActive && available > 0
+            ? {
+                customerId: c.id,
+                availableMinutes: available,
+                usableMinutes: usable,
+                applied: useMembership,
+              }
+            : null,
         preview: billResultFor(role, result),
       };
     },
 
     async close(
       sessionId: string,
-      v: { version: number; payments: PaymentInput[]; adjustment?: AdjustmentBody | null },
+      v: {
+        version: number;
+        payments: PaymentInput[];
+        adjustment?: AdjustmentBody | null;
+        useMembership?: boolean;
+      },
       idem: IdempotencyRequest,
       actor: Actor,
       role: Role,
@@ -207,8 +272,12 @@ export function createBillingService(deps: { db: Db; now: () => Date }) {
         assertVersion(s, v.version);
         const at = now();
         await sessionsRepo.endRunningSegment(tx, s.id, at);
-        const loaded = await loadSession(tx, s);
-        const result = runEngine(() => computeBill(engineInput(loaded, at, v.adjustment)));
+        // Lock the member first: their membership minutes are read and used under this lock.
+        if (s.customerId) await lockCustomer(tx, s.customerId);
+        const loaded = await loadSession(tx, s, at);
+        const result = runEngine(() =>
+          computeBill(engineInput(loaded, at, v.adjustment, v.useMembership ?? false)),
+        );
         checkPayments(result.totalPaise, v.payments);
 
         const bill = await saveBill(tx, {
@@ -221,6 +290,11 @@ export function createBillingService(deps: { db: Db; now: () => Date }) {
           payments: v.payments,
           at,
           actor,
+        });
+        await applyFreeMinutePlan(tx, result.freeMinutePlan, {
+          billId: bill.id,
+          at,
+          actorId: actor.userId,
         });
         await sessionsRepo.update(tx, s.id, {
           status: "closed",
@@ -284,7 +358,8 @@ export function createBillingService(deps: { db: Db; now: () => Date }) {
         let customerName = v.customerName?.trim() || null;
         if (v.customerId) {
           const c = await customersRepo.findById(tx, v.customerId);
-          if (!c) throw unprocessable("UNKNOWN_CUSTOMER", "Customer not found");
+          if (!c?.isActive)
+            throw unprocessable("UNKNOWN_CUSTOMER", "Customer not found or no longer active");
           customerName = c.name;
         }
         const result = runEngine(() =>
@@ -311,6 +386,16 @@ export function createBillingService(deps: { db: Db; now: () => Date }) {
           at,
           actor,
         });
+        await deductStock(
+          tx,
+          items.map((i) => ({
+            productId: i.productId,
+            quantity: i.quantity,
+            refType: "bill" as const,
+            refId: bill.id,
+          })),
+          actor.userId,
+        );
         await writeAudit(tx, {
           userId: actor.userId,
           requestId: actor.requestId,
@@ -348,24 +433,31 @@ export function createBillingService(deps: { db: Db; now: () => Date }) {
       const methodsByBill = new Map<string, Set<string>>();
       let cashPaise = 0;
       let upiPaise = 0;
+      let creditPaise = 0;
       for (const { payment: p } of pays) {
         if (!methodsByBill.has(p.billId)) methodsByBill.set(p.billId, new Set());
         methodsByBill.get(p.billId)!.add(p.method);
         if (!p.reversedAt) {
           if (p.method === "cash") cashPaise += p.amountPaise;
           if (p.method === "upi") upiPaise += p.amountPaise;
+          if (p.method === "credit") creditPaise += p.amountPaise;
         }
       }
       const paid = rows.filter((r) => r.bill.status === "paid");
+      // Memberships are prepaid minutes, shown apart from sales; their cash/UPI is still in the drawer.
+      const sales = paid.filter((r) => r.bill.kind !== "recharge");
+      const recharges = paid.filter((r) => r.bill.kind === "recharge");
       return {
         businessDate: date,
         isToday: date === today,
         summary: {
           billCount: paid.length,
           reversedCount: rows.length - paid.length,
-          totalPaise: paid.reduce((s, r) => s + r.bill.totalPaise, 0),
+          totalPaise: sales.reduce((s, r) => s + r.bill.totalPaise, 0),
+          rechargePaise: recharges.reduce((s, r) => s + r.bill.totalPaise, 0),
           cashPaise,
           upiPaise,
+          creditPaise,
         },
         items: rows.map(({ bill, tableName, closedByName }) => ({
           id: bill.id,
@@ -422,7 +514,31 @@ export function createBillingService(deps: { db: Db; now: () => Date }) {
             .where(eq(counterOrders.id, bill.counterOrderId));
           sessionStatus = "tab reopened";
         }
+        // A quick counter sale has nowhere to keep its items, so its stock comes back.
+        // Session and tab bills keep their items attached, so their stock stays out.
+        if (bill.kind === "counter" && !bill.counterOrderId) {
+          await reverseStock(tx, "bill", bill.id, actor.userId, "bill reopened");
+        }
+        await reverseBillCredit(
+          tx,
+          bill.id,
+          at,
+          actor.userId,
+          `Bill ${bill.billNumber} reopened: ${reason}`,
+        );
+        const restored =
+          bill.kind === "recharge"
+            ? (await reverseRecharge(tx, {
+                billId: bill.id,
+                at,
+                actorId: actor.userId,
+                reason: `Bill ${bill.billNumber} reopened: ${reason}`,
+              }),
+              [])
+            : await restoreBillMinutes(tx, { billId: bill.id, at, actorId: actor.userId });
         await billsRepo.reverse(tx, bill.id, actor.userId, reason, at);
+        // Closing never locks bills, but reopening one on a closed day changes that day's cash.
+        const dayClosed = await isDayClosed(tx, bill.businessDate);
         await writeAudit(tx, {
           userId: actor.userId,
           requestId: actor.requestId,
@@ -430,7 +546,13 @@ export function createBillingService(deps: { db: Db; now: () => Date }) {
           entityId: bill.id,
           action: "bill.reopen",
           before: { status: "paid", billNumber: bill.billNumber, totalPaise: bill.totalPaise },
-          after: { status: "reversed", sessionId: bill.sessionId, sessionStatus },
+          after: {
+            status: "reversed",
+            sessionId: bill.sessionId,
+            sessionStatus,
+            freeMinutesRestored: restored,
+            ...(dayClosed ? { closedDay: bill.businessDate } : {}),
+          },
           reason,
         });
         const updated = (await billsRepo.find(tx, id))!;
@@ -438,6 +560,12 @@ export function createBillingService(deps: { db: Db; now: () => Date }) {
           bill: await billView(tx, updated, role),
           sessionId: bill.sessionId,
           counterOrderId: bill.counterOrderId,
+          /** Free minutes put back; `expired: true` means the lot had expired, so they expired again. */
+          freeMinutesRestored: restored,
+          /** Set when the bill's business day was already closed: its counted cash no longer matches. */
+          closedDayWarning: dayClosed
+            ? `${bill.businessDate} was already closed. Its day-end cash will no longer match; reopen and close that day again`
+            : null,
         };
       });
     },

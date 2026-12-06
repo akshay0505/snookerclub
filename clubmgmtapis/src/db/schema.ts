@@ -9,6 +9,7 @@ import {
   jsonb,
   pgSequence,
   pgTable,
+  pgView,
   primaryKey,
   smallint,
   text,
@@ -79,12 +80,32 @@ export const clubSettings = pgTable(
     timezone: text("timezone").notNull().default("Asia/Kolkata"),
     businessDayCutoffHour: smallint("business_day_cutoff_hour").notNull().default(6),
     billPrefix: text("bill_prefix").notNull().default("SC"),
+    /** When false, a sale that would take stock below zero is refused. */
+    allowNegativeStock: boolean("allow_negative_stock").notNull().default(true),
+    /** Opening hours for utilisation, "HH:MM" club time. Both null = open 24 hours. */
+    openingTime: text("opening_time"),
+    closingTime: text("closing_time"),
+    /** Credit older than this many days counts as overdue. */
+    creditOverdueDays: smallint("credit_overdue_days").notNull().default(15),
+    /** Optional goal: keep total outstanding credit below this. */
+    creditTargetPaise: integer("credit_target_paise"),
+    /** Thresholds for the dashboard insight cards; missing keys use the defaults in code. */
+    insightSettings: jsonb("insight_settings").notNull().default({}),
     updatedBy: uuid("updated_by").references(() => users.id),
     ...timestamps,
   },
   (t) => [
     check("club_settings_single_row_ck", sql`${t.id} = 1`),
     check("club_settings_cutoff_ck", sql`${t.businessDayCutoffHour} between 0 and 23`),
+    check("club_settings_overdue_ck", sql`${t.creditOverdueDays} between 1 and 365`),
+    check(
+      "club_settings_target_ck",
+      sql`${t.creditTargetPaise} is null or ${t.creditTargetPaise} >= 0`,
+    ),
+    check(
+      "club_settings_hours_ck",
+      sql`(${t.openingTime} is null) = (${t.closingTime} is null) and (${t.openingTime} is null or (${t.openingTime} ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$' and ${t.closingTime} ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$'))`,
+    ),
   ],
 );
 
@@ -183,11 +204,19 @@ export const products = pgTable(
     costPricePaise: integer("cost_price_paise"),
     isActive: boolean("is_active").notNull().default(true),
     sortOrder: integer("sort_order").notNull().default(0),
+    /** Bought in boxes of this many selling units. */
+    unitsPerBox: integer("units_per_box").notNull().default(1),
+    /** Low when stock is at or below this many units. */
+    lowStockLevel: integer("low_stock_level").notNull().default(0),
+    /** False for things that have no shelf stock (services, specials). */
+    trackStock: boolean("track_stock").notNull().default(true),
     createdBy: uuid("created_by").references(() => users.id),
     ...timestamps,
   },
   (t) => [
     uniqueIndex("products_name_lower_uq").on(sql`lower(${t.name})`),
+    check("products_units_per_box_ck", sql`${t.unitsPerBox} > 0`),
+    check("products_low_stock_ck", sql`${t.lowStockLevel} >= 0`),
     check(
       "products_category_ck",
       sql`${t.category} in ('cigarette', 'cold_drink', 'water', 'other')`,
@@ -205,6 +234,10 @@ export const customers = pgTable(
     id: uuid("id").primaryKey().defaultRandom(),
     name: text("name").notNull(),
     phone: text("phone"),
+    /** Null = no limit. */
+    creditLimitPaise: integer("credit_limit_paise"),
+    notes: text("notes"),
+    isActive: boolean("is_active").notNull().default(true),
     createdBy: uuid("created_by").references(() => users.id),
     ...timestamps,
   },
@@ -212,6 +245,10 @@ export const customers = pgTable(
     uniqueIndex("customers_phone_uq")
       .on(t.phone)
       .where(sql`${t.phone} is not null`),
+    check(
+      "customers_credit_limit_ck",
+      sql`${t.creditLimitPaise} is null or ${t.creditLimitPaise} >= 0`,
+    ),
     index("customers_name_lower_idx").on(sql`lower(${t.name})`),
   ],
 );
@@ -272,6 +309,7 @@ export const sessionSegments = pgTable(
   },
   (t) => [
     index("session_segments_session_idx").on(t.sessionId),
+    index("session_segments_time_idx").on(t.startedAt, t.endedAt),
     uniqueIndex("session_segments_one_running_uq")
       .on(t.sessionId)
       .where(sql`${t.endedAt} is null`),
@@ -320,7 +358,7 @@ export const bills = pgTable(
     sessionId: uuid("session_id").references(() => sessions.id),
     customerId: uuid("customer_id").references(() => customers.id),
     customerName: text("customer_name"),
-    kind: text("kind").$type<"session" | "counter">().notNull(),
+    kind: text("kind").$type<"session" | "counter" | "recharge">().notNull(),
     subtotalPaise: integer("subtotal_paise").notNull(),
     adjustmentPaise: integer("adjustment_paise").notNull().default(0),
     adjustmentReason: text("adjustment_reason"),
@@ -342,8 +380,9 @@ export const bills = pgTable(
       .on(t.sessionId)
       .where(sql`${t.status} = 'paid' and ${t.sessionId} is not null`),
     index("bills_business_date_idx").on(t.businessDate),
+    index("bills_business_date_status_idx").on(t.businessDate, t.status),
     index("bills_closed_at_idx").on(t.closedAt),
-    check("bills_kind_ck", sql`${t.kind} in ('session', 'counter')`),
+    check("bills_kind_ck", sql`${t.kind} in ('session', 'counter', 'recharge')`),
     check("bills_status_ck", sql`${t.status} in ('paid', 'reversed')`),
     check(
       "bills_totals_ck",
@@ -352,7 +391,14 @@ export const bills = pgTable(
   ],
 );
 
-export const BILL_LINE_TYPES = ["table", "item", "adjustment"] as const;
+export const BILL_LINE_TYPES = [
+  "table",
+  "free_minutes",
+  "discount",
+  "item",
+  "adjustment",
+  "recharge",
+] as const;
 
 export const billLines = pgTable(
   "bill_lines",
@@ -374,7 +420,11 @@ export const billLines = pgTable(
   },
   (t) => [
     index("bill_lines_bill_idx").on(t.billId),
-    check("bill_lines_type_ck", sql`${t.lineType} in ('table', 'item', 'adjustment')`),
+    index("bill_lines_bill_type_idx").on(t.billId, t.lineType),
+    check(
+      "bill_lines_type_ck",
+      sql`${t.lineType} in ('table', 'free_minutes', 'discount', 'item', 'adjustment', 'recharge')`,
+    ),
     check("bill_lines_qty_ck", sql`${t.quantity} > 0`),
   ],
 );
@@ -435,7 +485,296 @@ export const counterOrderItems = pgTable(
   ],
 );
 
-export const PAYMENT_METHODS = ["cash", "upi"] as const;
+// ---------------------------------------------------------------- Phase 2: inventory
+
+export const stockPurchases = pgTable(
+  "stock_purchases",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    productId: uuid("product_id")
+      .notNull()
+      .references(() => products.id),
+    purchasedOn: date("purchased_on", { mode: "string" }).notNull(),
+    boxes: integer("boxes").notNull(),
+    unitsPerBoxAtPurchase: integer("units_per_box_at_purchase").notNull(),
+    costPerBoxPaise: integer("cost_per_box_paise").notNull(),
+    totalUnits: integer("total_units").notNull(),
+    supplierNote: text("supplier_note"),
+    createdBy: uuid("created_by").references(() => users.id),
+    ...timestamps,
+  },
+  (t) => [
+    index("stock_purchases_product_idx").on(t.productId, t.purchasedOn),
+    check("stock_purchases_boxes_ck", sql`${t.boxes} > 0`),
+    check(
+      "stock_purchases_units_ck",
+      sql`${t.unitsPerBoxAtPurchase} > 0 and ${t.totalUnits} = ${t.boxes} * ${t.unitsPerBoxAtPurchase}`,
+    ),
+    check("stock_purchases_cost_ck", sql`${t.costPerBoxPaise} >= 0`),
+  ],
+);
+
+export const STOCK_REASONS = [
+  "opening",
+  "purchase",
+  "sale",
+  "sale_reversal",
+  "adjustment",
+] as const;
+export type StockReason = (typeof STOCK_REASONS)[number];
+export const STOCK_REF_TYPES = [
+  "session_item",
+  "tab_item",
+  "bill",
+  "purchase",
+  "adjustment",
+  "opening",
+] as const;
+export type StockRefType = (typeof STOCK_REF_TYPES)[number];
+
+/** Append-only. Current stock = sum(quantity_delta) per product (see the product_stock view). */
+export const stockMovements = pgTable(
+  "stock_movements",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    productId: uuid("product_id")
+      .notNull()
+      .references(() => products.id),
+    quantityDelta: integer("quantity_delta").notNull(),
+    reason: text("reason").$type<StockReason>().notNull(),
+    refType: text("ref_type").$type<StockRefType>(),
+    refId: text("ref_id"),
+    note: text("note"),
+    createdBy: uuid("created_by").references(() => users.id),
+    ...timestamps,
+  },
+  (t) => [
+    index("stock_movements_product_idx").on(t.productId, t.createdAt),
+    index("stock_movements_ref_idx").on(t.refType, t.refId),
+    check("stock_movements_nonzero_ck", sql`${t.quantityDelta} <> 0`),
+    check(
+      "stock_movements_reason_ck",
+      sql`${t.reason} in ('opening', 'purchase', 'sale', 'sale_reversal', 'adjustment')`,
+    ),
+  ],
+);
+
+/** Created by migration 0003 as a plain view: product_id, quantity. */
+export const productStock = pgView("product_stock", {
+  productId: uuid("product_id").notNull(),
+  quantity: integer("quantity").notNull(),
+}).existing();
+
+// ---------------------------------------------------------------- Phase 4: discounts
+
+export const DISCOUNT_TYPES = ["percent", "flat", "rate_override"] as const;
+export const DISCOUNT_SCOPES = ["all", "table_type", "table"] as const;
+
+/**
+ * Time-and-table discount rules. Edited in place (every edit is audit-logged); closed bills keep
+ * a full snapshot of the rule they used in the discount line's meta, so edits never change them.
+ */
+export const discounts = pgTable(
+  "discounts",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    name: text("name").notNull(),
+    type: text("type").$type<(typeof DISCOUNT_TYPES)[number]>().notNull(),
+    /** percent only: 20% = 2000. */
+    percentBasisPoints: integer("percent_basis_points"),
+    flatAmountPaise: integer("flat_amount_paise"),
+    overrideRatePerHourPaise: integer("override_rate_per_hour_paise"),
+    scope: text("scope").$type<(typeof DISCOUNT_SCOPES)[number]>().notNull(),
+    tableTypeId: uuid("table_type_id").references(() => tableTypes.id),
+    tableId: uuid("table_id").references(() => snookerTables.id),
+    /** 0 = Sunday … 6 = Saturday. */
+    daysOfWeek: smallint("days_of_week").array().notNull(),
+    /** Club-local "HH:MM". End before start = crosses midnight. */
+    startTime: text("start_time").notNull(),
+    endTime: text("end_time").notNull(),
+    validFrom: date("valid_from", { mode: "string" }),
+    validTo: date("valid_to", { mode: "string" }),
+    isActive: boolean("is_active").notNull().default(true),
+    createdBy: uuid("created_by").references(() => users.id),
+    ...timestamps,
+  },
+  (t) => [
+    check("discounts_type_ck", sql`${t.type} in ('percent', 'flat', 'rate_override')`),
+    check(
+      "discounts_value_ck",
+      sql`(${t.type} = 'percent' and ${t.percentBasisPoints} between 100 and 10000) or (${t.type} = 'flat' and ${t.flatAmountPaise} > 0) or (${t.type} = 'rate_override' and ${t.overrideRatePerHourPaise} > 0)`,
+    ),
+    check(
+      "discounts_scope_ck",
+      sql`(${t.scope} = 'all' and ${t.tableTypeId} is null and ${t.tableId} is null) or (${t.scope} = 'table_type' and ${t.tableTypeId} is not null and ${t.tableId} is null) or (${t.scope} = 'table' and ${t.tableId} is not null and ${t.tableTypeId} is null)`,
+    ),
+    check(
+      "discounts_times_ck",
+      sql`${t.startTime} ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$' and ${t.endTime} ~ '^(([01][0-9]|2[0-3]):[0-5][0-9]|24:00)$' and ${t.startTime} <> ${t.endTime}`,
+    ),
+    check(
+      "discounts_days_ck",
+      sql`cardinality(${t.daysOfWeek}) between 1 and 7 and ${t.daysOfWeek} <@ array[0,1,2,3,4,5,6]::smallint[]`,
+    ),
+    check(
+      "discounts_dates_ck",
+      sql`${t.validFrom} is null or ${t.validTo} is null or ${t.validFrom} <= ${t.validTo}`,
+    ),
+  ],
+);
+
+export type Discount = typeof discounts.$inferSelect;
+
+// ---------------------------------------------------------------- Phase 5: membership (prepaid minutes)
+
+/** What a customer can buy: a number of minutes to play, for a price, on a table type, for some days. */
+export const membershipPlans = pgTable(
+  "membership_plans",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    name: text("name").notNull(),
+    pricePaise: integer("price_paise").notNull(),
+    minutes: integer("minutes").notNull(),
+    /** Null = the minutes can be used on any table. */
+    tableTypeId: uuid("table_type_id").references(() => tableTypes.id),
+    /** Days the minutes last; null = no expiry. */
+    validityDays: integer("validity_days"),
+    isActive: boolean("is_active").notNull().default(true),
+    sortOrder: integer("sort_order").notNull().default(0),
+    createdBy: uuid("created_by").references(() => users.id),
+    ...timestamps,
+  },
+  (t) => [
+    check("membership_plans_price_ck", sql`${t.pricePaise} > 0`),
+    check("membership_plans_minutes_ck", sql`${t.minutes} > 0`),
+    check("membership_plans_validity_ck", sql`${t.validityDays} is null or ${t.validityDays} > 0`),
+  ],
+);
+
+/** A grant of free minutes. Its terms are a copy taken at grant time; later plan edits never change it. */
+export const freeMinuteLots = pgTable(
+  "free_minute_lots",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    customerId: uuid("customer_id")
+      .notNull()
+      .references(() => customers.id),
+    planId: uuid("plan_id").references(() => membershipPlans.id),
+    /** The membership (recharge) bill that sold it, if any. */
+    billId: uuid("bill_id").references((): AnyPgColumn => bills.id),
+    tableTypeId: uuid("table_type_id").references(() => tableTypes.id),
+    minutesGranted: integer("minutes_granted").notNull(),
+    /** = granted − active usages. Kept in step with free_minute_usages under the customer lock. */
+    minutesRemaining: integer("minutes_remaining").notNull(),
+    expiresAt: tsz("expires_at"),
+    source: text("source").$type<"recharge" | "adjustment">().notNull(),
+    reason: text("reason"),
+    createdBy: uuid("created_by").references(() => users.id),
+    ...timestamps,
+  },
+  (t) => [
+    index("free_minute_lots_customer_idx").on(t.customerId, t.expiresAt),
+    check("free_minute_lots_granted_ck", sql`${t.minutesGranted} > 0`),
+    check(
+      "free_minute_lots_remaining_ck",
+      sql`${t.minutesRemaining} between 0 and ${t.minutesGranted}`,
+    ),
+    check("free_minute_lots_source_ck", sql`${t.source} in ('recharge', 'adjustment')`),
+  ],
+);
+
+export const MINUTE_USAGE_KINDS = ["bill", "adjustment", "expiry", "recharge_reversal"] as const;
+export type MinuteUsageKind = (typeof MINUTE_USAGE_KINDS)[number];
+
+/** Minutes taken from a lot. A bill usage restored on reopen keeps its row, with restored_at set. */
+export const freeMinuteUsages = pgTable(
+  "free_minute_usages",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    lotId: uuid("lot_id")
+      .notNull()
+      .references(() => freeMinuteLots.id),
+    billId: uuid("bill_id").references((): AnyPgColumn => bills.id),
+    kind: text("kind").$type<MinuteUsageKind>().notNull(),
+    minutesUsed: integer("minutes_used").notNull(),
+    reason: text("reason"),
+    restoredAt: tsz("restored_at"),
+    createdBy: uuid("created_by").references(() => users.id),
+    ...timestamps,
+  },
+  (t) => [
+    index("free_minute_usages_bill_idx").on(t.billId),
+    index("free_minute_usages_lot_idx").on(t.lotId),
+    check("free_minute_usages_minutes_ck", sql`${t.minutesUsed} > 0`),
+    check(
+      "free_minute_usages_kind_ck",
+      sql`${t.kind} in ('bill', 'adjustment', 'expiry', 'recharge_reversal')`,
+    ),
+  ],
+);
+
+export type MembershipPlan = typeof membershipPlans.$inferSelect;
+export type FreeMinuteLotRow = typeof freeMinuteLots.$inferSelect;
+
+// ---------------------------------------------------------------- Phase 3: credit (pay later)
+
+export const CREDIT_ENTRY_TYPES = [
+  "opening",
+  "charge",
+  "payment",
+  "adjustment",
+  "writeoff",
+  "reversal",
+] as const;
+export type CreditEntryType = (typeof CREDIT_ENTRY_TYPES)[number];
+
+/**
+ * Append-only. `delta_paise` is the signed effect on the amount the customer owes:
+ * opening and charge raise it; payment, write-off and reversal lower it; an adjustment
+ * can go either way. Amount due = sum(delta_paise) (see the customer_balance view).
+ */
+export const creditLedger = pgTable(
+  "credit_ledger",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    customerId: uuid("customer_id")
+      .notNull()
+      .references(() => customers.id),
+    entryType: text("entry_type").$type<CreditEntryType>().notNull(),
+    deltaPaise: integer("delta_paise").notNull(),
+    billId: uuid("bill_id").references((): AnyPgColumn => bills.id),
+    /** cash or upi, for settlements. */
+    method: text("method").$type<"cash" | "upi">(),
+    reference: text("reference"),
+    reason: text("reason"),
+    businessDate: date("business_date", { mode: "string" }).notNull(),
+    createdBy: uuid("created_by").references(() => users.id),
+    ...timestamps,
+  },
+  (t) => [
+    index("credit_ledger_customer_idx").on(t.customerId, t.createdAt),
+    index("credit_ledger_business_date_idx").on(t.businessDate),
+    index("credit_ledger_bill_idx").on(t.billId),
+    check(
+      "credit_ledger_type_ck",
+      sql`${t.entryType} in ('opening', 'charge', 'payment', 'adjustment', 'writeoff', 'reversal')`,
+    ),
+    check(
+      "credit_ledger_sign_ck",
+      sql`(${t.entryType} in ('opening', 'charge') and ${t.deltaPaise} > 0) or (${t.entryType} in ('payment', 'writeoff', 'reversal') and ${t.deltaPaise} < 0) or (${t.entryType} = 'adjustment' and ${t.deltaPaise} <> 0)`,
+    ),
+    check("credit_ledger_method_ck", sql`${t.method} is null or ${t.method} in ('cash', 'upi')`),
+  ],
+);
+
+/** Created by migration 0004 as a plain view: customer_id, due_paise. */
+export const customerBalance = pgView("customer_balance", {
+  customerId: uuid("customer_id").notNull(),
+  duePaise: integer("due_paise").notNull(),
+}).existing();
+
+export const PAYMENT_METHODS = ["cash", "upi", "credit"] as const;
+export const SETTLEMENT_METHODS = ["cash", "upi"] as const;
 export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
 
 export const payments = pgTable(
@@ -456,8 +795,9 @@ export const payments = pgTable(
   },
   (t) => [
     index("payments_bill_idx").on(t.billId),
+    index("payments_received_at_idx").on(t.receivedAt),
     check("payments_positive_ck", sql`${t.amountPaise} > 0`),
-    check("payments_method_ck", sql`${t.method} in ('cash', 'upi')`),
+    check("payments_method_ck", sql`${t.method} in ('cash', 'upi', 'credit')`),
   ],
 );
 
@@ -498,3 +838,84 @@ export type BillLineRow = typeof billLines.$inferSelect;
 export type Payment = typeof payments.$inferSelect;
 export type CounterOrder = typeof counterOrders.$inferSelect;
 export type CounterOrderItem = typeof counterOrderItems.$inferSelect;
+export type StockPurchase = typeof stockPurchases.$inferSelect;
+export type StockMovement = typeof stockMovements.$inferSelect;
+export type CreditEntry = typeof creditLedger.$inferSelect;
+
+// ---------------------------------------------------------------- Phase 6: credit recovery and day-end
+
+/** A note against a customer who owes money ("will pay Friday"), with an optional promised date. */
+export const creditFollowups = pgTable(
+  "credit_followups",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    customerId: uuid("customer_id")
+      .notNull()
+      .references(() => customers.id),
+    note: text("note").notNull(),
+    promisedOn: date("promised_on", { mode: "string" }),
+    status: text("status").$type<"open" | "done">().notNull().default("open"),
+    createdBy: uuid("created_by").references(() => users.id),
+    doneAt: tsz("done_at"),
+    doneBy: uuid("done_by").references(() => users.id),
+    ...timestamps,
+  },
+  (t) => [
+    index("credit_followups_customer_idx").on(t.customerId, t.status),
+    check("credit_followups_status_ck", sql`${t.status} in ('open', 'done')`),
+  ],
+);
+
+export const CASH_ENTRY_TYPES = ["float", "cash_out", "cash_in"] as const;
+export type CashEntryType = (typeof CASH_ENTRY_TYPES)[number];
+
+/** Money put in or taken out of the till that is not a bill or a settlement. Append-only. */
+export const cashEntries = pgTable(
+  "cash_entries",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    businessDate: date("business_date", { mode: "string" }).notNull(),
+    type: text("type").$type<CashEntryType>().notNull(),
+    amountPaise: integer("amount_paise").notNull(),
+    reason: text("reason"),
+    createdBy: uuid("created_by").references(() => users.id),
+    ...timestamps,
+  },
+  (t) => [
+    index("cash_entries_business_date_idx").on(t.businessDate),
+    check("cash_entries_type_ck", sql`${t.type} in ('float', 'cash_out', 'cash_in')`),
+    check("cash_entries_amount_ck", sql`${t.amountPaise} > 0`),
+  ],
+);
+
+/** Counted cash for a business day against what the system expected. One row per day. */
+export const dayClosings = pgTable(
+  "day_closings",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    businessDate: date("business_date", { mode: "string" }).notNull(),
+    openingFloatPaise: integer("opening_float_paise").notNull(),
+    expectedCashPaise: integer("expected_cash_paise").notNull(),
+    countedCashPaise: integer("counted_cash_paise").notNull(),
+    differencePaise: integer("difference_paise").notNull(),
+    expectedUpiPaise: integer("expected_upi_paise").notNull(),
+    notes: text("notes"),
+    closedBy: uuid("closed_by").references(() => users.id),
+    closedAt: tsz("closed_at").notNull(),
+    reopenedAt: tsz("reopened_at"),
+    reopenedBy: uuid("reopened_by").references(() => users.id),
+    reopenReason: text("reopen_reason"),
+    ...timestamps,
+  },
+  (t) => [
+    uniqueIndex("day_closings_business_date_uq").on(t.businessDate),
+    check("day_closings_counted_ck", sql`${t.countedCashPaise} >= 0`),
+    check(
+      "day_closings_difference_ck",
+      sql`${t.differencePaise} = ${t.countedCashPaise} - ${t.expectedCashPaise}`,
+    ),
+  ],
+);
+
+export type CreditFollowup = typeof creditFollowups.$inferSelect;
+export type DayClosing = typeof dayClosings.$inferSelect;

@@ -28,7 +28,13 @@ export function BillLines({ lines }: { lines: BillLine[] }) {
           <li key={l.id ?? i} className="flex items-start justify-between gap-3">
             <div className="min-w-0">
               <p
-                className={l.lineType === "adjustment" ? "font-medium text-warning" : "font-medium"}
+                className={
+                  l.lineType === "adjustment"
+                    ? "font-medium text-warning"
+                    : l.lineType === "discount" || l.lineType === "free_minutes"
+                      ? "font-medium text-primary"
+                      : "font-medium"
+                }
               >
                 {l.description}
               </p>
@@ -44,7 +50,11 @@ export function BillLines({ lines }: { lines: BillLine[] }) {
                 </p>
               )}
             </div>
-            <Money paise={l.amountPaise} className="shrink-0 font-semibold" />
+            {l.lineType === "free_minutes" ? (
+              <span className="shrink-0 font-semibold text-primary">Free</span>
+            ) : (
+              <Money paise={l.amountPaise} className="shrink-0 font-semibold" />
+            )}
           </li>
         );
       })}

@@ -5,6 +5,7 @@ import { useCollapsedCategories } from "@/lib/collapsed-categories";
 import type { Product, ProductCategory } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { Money } from "./money";
+import { StockHint } from "./stock-hint";
 
 export const CATEGORY_LABELS: Record<ProductCategory, string> = {
   cold_drink: "Cold drinks",
@@ -72,6 +73,7 @@ export function ProductGrid({
                 >
                   <span className="text-sm font-semibold leading-tight">{p.name}</span>
                   <Money paise={p.sellingPricePaise} className="text-sm text-muted-foreground" />
+                  <StockHint product={p} />
                   {!!counts?.[p.id] && (
                     <span className="absolute right-2 top-2 flex size-6 items-center justify-center rounded-full bg-primary text-xs font-bold text-primary-foreground">
                       {counts[p.id]}

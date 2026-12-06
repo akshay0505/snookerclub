@@ -28,27 +28,45 @@ const TABLE_TYPES: {
   minChargeMinutes: number;
 }[] = [
   { name: "Royal", ratePerHourRupees: 300, step: 1, mode: "up", minChargeMinutes: 1 }, // PLACEHOLDER
-  { name: "Medium", ratePerHourRupees: 200, step: 1, mode: "up", minChargeMinutes: 1 }, // PLACEHOLDER
+  { name: "Medium", ratePerHourRupees: 210, step: 1, mode: "up", minChargeMinutes: 1 }, // PLACEHOLDER
 ];
 
 const TABLES: { name: string; type: string }[] = [
-  { name: "Table 1", type: "Royal" },
+  { name: "Table 1", type: "Medium" },
   { name: "Table 2", type: "Royal" },
-  { name: "Table 3", type: "Medium" },
+  { name: "Table 3", type: "Royal" },
   { name: "Table 4", type: "Medium" },
 ];
 
 // name, category, unit, selling ₹, cost ₹ — PLACEHOLDER price list
 const PRODUCTS: [string, ProductCategory, string, number, number | null][] = [
-  ["Water 1 L", "water", "bottle", 20, 12],
-  ["Water 500 ml", "water", "bottle", 10, 6],
-  ["Cola 250 ml", "cold_drink", "can", 40, 28],
-  ["Lemon soda 250 ml", "cold_drink", "can", 40, 28],
-  ["Energy drink", "cold_drink", "can", 125, 95],
-  ["Cigarette (single)", "cigarette", "stick", 20, 15],
-  ["Cigarette (pack of 10)", "cigarette", "pack", 180, 150],
-  ["Chips", "other", "pack", 20, 14],
-  ["Chalk", "other", "pc", 30, 15],
+  ["American Clove", "cigarette", "stick", 20, 15],
+  ["Connect", "cigarette", "stick", 25, 20],
+  ["Ultra Mild (Golden Color)", "cigarette", "stick", 25, 20],
+  ["Classic Mild", "cigarette", "stick", 25, 20],
+  ["Choti Advance", "cigarette", "stick", 15, 10],
+  ["Badi Advance (Marlboro)", "cigarette", "stick", 25, 20],
+  ["Indiment", "cigarette", "stick", 15, 10],
+  ["American Fruit", "cigarette", "stick", 20, 15],
+  ["Gold Flake", "cigarette", "stick", 15, 10],
+  ["Clove Mix", "cigarette", "stick", 25, 20],
+  ["Flake Button", "cigarette", "stick", 10, 5],
+  ["Black Filter", "cigarette", "stick", 25, 20],
+  ["Tropical", "cigarette", "stick", 15, 10],
+  ["Diet Coke", "cold_drink", "bottle", 60, 45],
+  ["Coke Small", "cold_drink", "bottle", 20, 14],
+  ["Thums Up", "cold_drink", "bottle", 20, 14],
+  ["Fanta", "cold_drink", "bottle", 20, 14],
+  ["Water 1L", "water", "bottle", 20, 12],
+  ["Water 500ml", "water", "bottle", 20, 12],
+  ["Red Bull", "cold_drink", "can", 125, 95],
+  ["Predator", "cold_drink", "can", 60, 45],
+  ["Appy", "cold_drink", "bottle", 10, 7],
+  ["Sting", "cold_drink", "bottle", 20, 14],
+  ["Maaza Small", "cold_drink", "bottle", 10, 7],
+  ["Maaza", "cold_drink", "bottle", 20, 14],
+  ["Thums Up Can", "cold_drink", "can", 40, 28],
+  ["Coke Original", "cold_drink", "bottle", 50, 35]
 ];
 
 const url = process.env.DB_URL;

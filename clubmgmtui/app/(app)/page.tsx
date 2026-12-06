@@ -2,9 +2,11 @@
 
 import { computeBill } from "@snooker/billing-engine";
 import Link from "next/link";
-import { Pause, Play, Plus, RotateCcw } from "lucide-react";
+import { Pause, Play, Plus, RotateCcw, Tag, Ticket } from "lucide-react";
 import { useState } from "react";
 import { PageHeader } from "@/components/app-shell";
+import { CreditSummaryCard } from "@/components/customers/credit-summary-card";
+import { LowStockBanner } from "@/components/inventory/low-stock-banner";
 import { Money } from "@/components/money";
 import { StartSessionDialog } from "@/components/session/start-session-dialog";
 import { Badge } from "@/components/ui/badge";
@@ -60,6 +62,7 @@ function TableCard({
           </div>
           <Badge variant="muted">Free</Badge>
         </div>
+        <OfferTags names={table.offerNames} />
         <Button size="lg" className="mt-auto" onClick={onStart} aria-label={`Start ${table.name}`}>
           <Play /> Start
         </Button>
@@ -69,6 +72,7 @@ function TableCard({
   const paused = s.status === "paused";
   const seconds = playedSeconds(s.segments, now);
   const charge = paused ? s.tableChargePaise : liveCharge(s, now);
+  const member = s.membershipMinutes > 0;
   return (
     <Link href={`/sessions/view/?id=${s.id}`} className="group">
       <Card
@@ -80,7 +84,17 @@ function TableCard({
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
             <h2 className="text-lg font-bold">{table.name}</h2>
-            <p className="truncate text-sm text-muted-foreground">{s.customerName}</p>
+            <p className="flex min-w-0 items-center gap-1.5 text-sm text-muted-foreground">
+              <span className="truncate">{s.customerName}</span>
+              {member && (
+                <Badge
+                  className="shrink-0 px-1.5 py-0 text-[10px]"
+                  aria-label={`Membership: ${s.membershipMinutes} min left`}
+                >
+                  <Ticket className="mr-0.5 size-3" aria-hidden /> {s.membershipMinutes} min
+                </Badge>
+              )}
+            </p>
           </div>
           {paused ? (
             <Badge variant="warning">
@@ -90,6 +104,7 @@ function TableCard({
             <Badge>Playing</Badge>
           )}
         </div>
+        <OfferTags names={table.offerNames} />
         <p
           className={cn(
             "font-mono text-4xl font-bold tabular-nums",
@@ -115,12 +130,30 @@ function TableCard({
           <div>
             <dt className="text-muted-foreground">Total</dt>
             <dd className="font-bold">
-              <Money paise={charge + s.itemsTotalPaise} />
+              <Money paise={charge + s.discountPaise + s.itemsTotalPaise} />
             </dd>
           </div>
         </dl>
+        {s.discountPaise < 0 && (
+          <p className="-mt-1 text-xs font-medium text-primary">
+            Offer applied: <Money paise={s.discountPaise} />
+          </p>
+        )}
       </Card>
     </Link>
+  );
+}
+
+function OfferTags({ names }: { names: string[] }) {
+  if (!names.length) return null;
+  return (
+    <div className="flex flex-wrap gap-1" aria-label="Offers running now">
+      {names.map((n) => (
+        <Badge key={n} className="gap-1">
+          <Tag className="size-3" aria-hidden /> {n}
+        </Badge>
+      ))}
+    </div>
   );
 }
 
@@ -140,6 +173,7 @@ export default function BoardPage() {
           </Link>
         }
       />
+      <LowStockBanner />
       {isPending ? (
         <PageSpinner />
       ) : error ? (
@@ -151,6 +185,10 @@ export default function BoardPage() {
           ))}
         </div>
       )}
+
+      <div className="mt-6 max-w-md">
+        <CreditSummaryCard compact />
+      </div>
 
       {!!reopened.data?.items.length && (
         <section className="mt-8" aria-label="Reopened bills">

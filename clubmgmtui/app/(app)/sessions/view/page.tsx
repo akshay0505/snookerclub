@@ -14,13 +14,19 @@ import {
   Receipt,
   ShoppingBasket,
   Trash2,
+  UserPen,
 } from "lucide-react";
 import { Suspense, useState } from "react";
 import { Money } from "@/components/money";
 import { ProductPicker } from "@/components/product-picker";
 import { AddTabToSessionDialog } from "@/components/tabs/tab-dialogs";
 import { CloseDialog } from "@/components/session/close-dialog";
-import { MoveDialog, StartTimeDialog, VoidDialog } from "@/components/session/session-dialogs";
+import {
+  CustomerDialog,
+  MoveDialog,
+  StartTimeDialog,
+  VoidDialog,
+} from "@/components/session/session-dialogs";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -36,7 +42,7 @@ import type { Product, SessionDetail } from "@/lib/types";
 import { formatDateTime } from "@/lib/utils";
 
 type Result = { serverNow: string; session: SessionDetail };
-type DialogName = "close" | "move" | "start" | "void" | "tab" | null;
+type DialogName = "close" | "move" | "start" | "void" | "tab" | "customer" | null;
 
 const STATUS: Record<
   SessionDetail["status"],
@@ -113,6 +119,10 @@ function SessionScreen({ id }: { id: string }) {
       /* keep the server figure */
     }
   }
+  // Discounts need the rule definitions, which only the server has: use its figure (refreshed by polling).
+  const discount = s.estimate?.discountPaise ?? 0;
+  const discountLabel =
+    s.estimate?.lines.find((l) => l.lineType === "discount")?.description ?? "Offer";
   const itemsTotal = s.estimate?.itemsTotalPaise ?? s.items.reduce((n, i) => n + i.amountPaise, 0);
   const counts = s.items.reduce<Record<string, number>>(
     (acc, i) => ({ ...acc, [i.productId]: (acc[i.productId] ?? 0) + i.quantity }),
@@ -138,6 +148,17 @@ function SessionScreen({ id }: { id: string }) {
             <p className="text-sm text-muted-foreground">Started {formatDateTime(s.startedAt)}</p>
           </div>
           <Badge variant={STATUS[s.status].variant}>{STATUS[s.status].label}</Badge>
+          {editable && (
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="Change customer"
+              title="Change who pays"
+              onClick={() => setDialog("customer")}
+            >
+              <UserPen />
+            </Button>
+          )}
         </div>
 
         <Card className="grid gap-4 p-5">
@@ -163,10 +184,15 @@ function SessionScreen({ id }: { id: string }) {
             <div>
               <dt className="text-xs text-muted-foreground">Total</dt>
               <dd className="text-lg font-bold text-primary">
-                <Money paise={tableCharge + itemsTotal} />
+                <Money paise={tableCharge + discount + itemsTotal} />
               </dd>
             </div>
           </dl>
+          {discount < 0 && (
+            <p className="-mt-2 text-center text-sm font-medium text-primary">
+              {discountLabel}: <Money paise={discount} />
+            </p>
+          )}
           {s.segments.length > 1 && (
             <ul className="grid gap-1 border-t pt-3 text-xs text-muted-foreground">
               {s.segments.map((seg) => (
@@ -283,6 +309,7 @@ function SessionScreen({ id }: { id: string }) {
       {dialog === "tab" && (
         <AddTabToSessionDialog sessionId={s.id} onClose={() => setDialog(null)} />
       )}
+      {dialog === "customer" && <CustomerDialog session={s} onClose={() => setDialog(null)} />}
       {dialog === "move" && <MoveDialog session={s} onClose={() => setDialog(null)} />}
       {dialog === "start" && <StartTimeDialog session={s} onClose={() => setDialog(null)} />}
       {dialog === "void" && (

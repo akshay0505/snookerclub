@@ -6,13 +6,13 @@ import { Minus, NotebookPen, Plus, ShoppingBasket } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 import { PageHeader } from "@/components/app-shell";
 import { Money } from "@/components/money";
+import { CustomerPicker, type CustomerChoice } from "@/components/customer-picker";
 import { PaymentEntry, type PaymentState } from "@/components/payment-entry";
 import { ProductPicker } from "@/components/product-picker";
 import { NewTabDialog } from "@/components/tabs/tab-dialogs";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
-import { Input } from "@/components/ui/input";
 import { Field } from "@/components/ui/label";
 import { PageSpinner } from "@/components/ui/spinner";
 import { toast } from "@/components/ui/toaster";
@@ -20,7 +20,7 @@ import { api } from "@/lib/api";
 import { itemsLabel } from "@/lib/utils";
 import { errorText } from "@/lib/errors";
 import { useIdempotencyKey } from "@/lib/idempotency";
-import { useOpenTabs, useProducts } from "@/lib/queries";
+import { useCreditInfo, useOpenTabs, useProducts } from "@/lib/queries";
 import type { Bill, Product } from "@/lib/types";
 
 type Cart = Record<string, number>;
@@ -29,7 +29,9 @@ export default function CounterSalePage() {
   const { data: products, isPending } = useProducts();
   const qc = useQueryClient();
   const [cart, setCart] = useState<Cart>({});
-  const [name, setName] = useState("");
+  const emptyCustomer: CustomerChoice = { customerId: null, walkInName: "", label: "" };
+  const [customer, setCustomer] = useState<CustomerChoice>(emptyCustomer);
+  const credit = useCreditInfo(customer.customerId);
   const [pay, setPay] = useState<PaymentState>({ payments: [], remainingPaise: 0, valid: false });
   const [resetKey, setResetKey] = useState(0);
   const [lastBill, setLastBill] = useState<Bill | null>(null);
@@ -51,7 +53,8 @@ export default function CounterSalePage() {
   const body = {
     items: lines.map((l) => ({ productId: l.product.id, quantity: l.quantity })),
     payments: pay.payments,
-    customerName: name.trim() || null,
+    customerId: customer.customerId,
+    customerName: customer.customerId ? null : customer.walkInName.trim() || null,
   };
   const idem = useIdempotencyKey(body);
 
@@ -63,7 +66,7 @@ export default function CounterSalePage() {
       toast.success(`Bill ${bill.billNumber} saved`);
       setLastBill(bill);
       setCart({});
-      setName("");
+      setCustomer(emptyCustomer);
       setResetKey((k) => k + 1);
       qc.invalidateQueries({ queryKey: ["bills"] });
     },
@@ -187,15 +190,15 @@ export default function CounterSalePage() {
 
           {!!lines.length && (
             <Card className="grid gap-4 p-4">
-              <Field label="Customer name (optional)" htmlFor="counter-name">
-                <Input
-                  id="counter-name"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  maxLength={80}
-                />
+              <Field label="Customer (optional, needed for credit)" htmlFor="customer">
+                <CustomerPicker key={resetKey} value={customer} onChange={setCustomer} />
               </Field>
-              <PaymentEntry key={`${resetKey}-${total}`} totalPaise={total} onChange={onPay} />
+              <PaymentEntry
+                key={`${resetKey}-${total}-${customer.customerId ?? ""}`}
+                totalPaise={total}
+                onChange={onPay}
+                credit={credit}
+              />
               {sell.error && (
                 <p className="text-sm text-destructive" role="alert">
                   {errorText(sell.error)}
@@ -217,13 +220,13 @@ export default function CounterSalePage() {
           {newTab && (
             <NewTabDialog
               items={newTab === "cart" ? body.items : []}
-              initialName={newTab === "cart" ? name : ""}
+              initialCustomer={newTab === "cart" ? customer : undefined}
               onClose={() => setNewTab(null)}
               onCreated={
                 newTab === "cart"
                   ? () => {
                       setCart({});
-                      setName("");
+                      setCustomer(emptyCustomer);
                       setResetKey((k) => k + 1);
                     }
                   : undefined

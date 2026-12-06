@@ -46,12 +46,18 @@ const productFields = {
   sellingPricePaise: paise,
   costPricePaise: paise.nullable(),
   sortOrder: z.number().int().min(0).max(10_000),
+  unitsPerBox: z.number().int().min(1).max(10_000),
+  lowStockLevel: z.number().int().min(0).max(1_000_000),
+  trackStock: z.boolean(),
 };
 const createProductBody = z.object({
   ...productFields,
   unitLabel: productFields.unitLabel.optional(),
   costPricePaise: productFields.costPricePaise.optional(),
   sortOrder: productFields.sortOrder.optional(),
+  unitsPerBox: productFields.unitsPerBox.optional(),
+  lowStockLevel: productFields.lowStockLevel.optional(),
+  trackStock: productFields.trackStock.optional(),
 });
 const patchProductBody = z
   .object({
@@ -61,6 +67,9 @@ const patchProductBody = z
     sellingPricePaise: productFields.sellingPricePaise.optional(),
     costPricePaise: productFields.costPricePaise.optional(),
     sortOrder: productFields.sortOrder.optional(),
+    unitsPerBox: productFields.unitsPerBox.optional(),
+    lowStockLevel: productFields.lowStockLevel.optional(),
+    trackStock: productFields.trackStock.optional(),
     isActive: z.boolean().optional(),
   })
   .strict()

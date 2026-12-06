@@ -53,7 +53,8 @@ export const counterTabsRepo = {
   },
 
   async insertItems(db: Executor, rows: (typeof counterOrderItems.$inferInsert)[]) {
-    if (rows.length) await db.insert(counterOrderItems).values(rows);
+    if (!rows.length) return [];
+    return db.insert(counterOrderItems).values(rows).returning();
   },
 
   async findItem(db: Executor, orderId: string, itemId: string) {

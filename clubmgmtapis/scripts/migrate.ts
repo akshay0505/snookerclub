@@ -13,6 +13,9 @@ if (!url) {
   console.error("DB_URL is required");
   process.exit(1);
 }
+// Say which database is about to change, so a wrong env file is noticed before it matters.
+const target = new URL(url);
+console.log(`Migrating ${target.hostname}:${target.port || "5432"}${target.pathname} …`);
 const { db, pool } = createDb(url, 1);
 try {
   await migrate(db, { migrationsFolder: path.resolve(process.cwd(), "drizzle") });

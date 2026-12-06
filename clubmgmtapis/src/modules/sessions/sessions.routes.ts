@@ -22,6 +22,16 @@ const startBody = z
     "Choose a customer or type a walk-in name, not both",
   );
 const versionBody = z.object({ version: version.optional() });
+const customerBody = z
+  .object({
+    customerId: z.uuid().nullish(),
+    walkInName: z.string().trim().max(80).nullish(),
+    version: version.optional(),
+  })
+  .refine(
+    (v) => !(v.customerId && v.walkInName),
+    "Choose a customer or type a walk-in name, not both",
+  );
 const moveBody = z.object({ tableId: z.uuid(), version: version.optional() });
 const startTimeBody = z.object({ startedAt: z.iso.datetime({ offset: true }), reason, version });
 const itemBody = z.object({ productId: z.uuid(), quantity: z.number().int().min(1).max(99) });
@@ -43,10 +53,13 @@ const closeBody = z.object({
   version,
   payments: paymentsSchema,
   adjustment: adjustmentSchema.nullish(),
+  /** Apply the customer's membership minutes to this table's time. Off unless staff choose it. */
+  useMembership: z.boolean().optional(),
 });
 const previewQuery = z.object({
   adjustmentPaise: z.coerce.number().int().optional(),
   adjustmentReason: z.string().max(300).optional(),
+  useMembership: z.enum(["0", "1", "true", "false"]).optional(),
 });
 const listQuery = z.object({ status: z.enum(["reopened"]) });
 
@@ -93,6 +106,18 @@ export function sessionsRoutes(d: {
       await d.sessions.editStartTime(
         sid(req.params.id),
         { ...b, startedAt: new Date(b.startedAt) },
+        actorOf(req),
+        currentUser(req).role,
+      ),
+    );
+  });
+
+  r.patch("/sessions/:id/customer", any(), async (req, res) => {
+    const b = parse(customerBody, req.body);
+    res.json(
+      await d.sessions.setCustomer(
+        sid(req.params.id),
+        { customerId: b.customerId ?? null, walkInName: b.walkInName ?? null, version: b.version },
         actorOf(req),
         currentUser(req).role,
       ),
@@ -161,7 +186,10 @@ export function sessionsRoutes(d: {
     const adjustment = q.adjustmentPaise
       ? { amountPaise: q.adjustmentPaise, reason: q.adjustmentReason ?? "" }
       : null;
-    res.json(await d.billing.preview(sid(req.params.id), currentUser(req).role, adjustment));
+    const useMembership = q.useMembership === "1" || q.useMembership === "true";
+    res.json(
+      await d.billing.preview(sid(req.params.id), currentUser(req).role, adjustment, useMembership),
+    );
   });
 
   r.post("/sessions/:id/close", any(), async (req, res) => {

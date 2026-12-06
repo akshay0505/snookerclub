@@ -6,6 +6,7 @@ import { api } from "@/lib/api";
 import { errorText } from "@/lib/errors";
 import { keys, useBoard } from "@/lib/queries";
 import type { SessionDetail } from "@/lib/types";
+import { CustomerPicker, type CustomerChoice } from "../customer-picker";
 import { Money } from "../money";
 import { Button } from "../ui/button";
 import { Dialog, DialogContent } from "../ui/dialog";
@@ -204,6 +205,60 @@ export function VoidDialog({
             disabled={reason.trim().length < 3}
           >
             Void session
+          </Button>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** Change who pays, e.g. "the loser pays" decided at the end. Membership minutes and credit follow. */
+export function CustomerDialog({
+  session,
+  onClose,
+}: {
+  session: SessionDetail;
+  onClose: () => void;
+}) {
+  const [choice, setChoice] = useState<CustomerChoice>({
+    customerId: null,
+    walkInName: "",
+    label: "",
+  });
+  const save = useSessionAction(session.id, onClose, () =>
+    api<Result>(`/sessions/${session.id}/customer`, {
+      method: "PATCH",
+      body: {
+        customerId: choice.customerId,
+        walkInName: choice.customerId ? null : choice.walkInName.trim() || null,
+        version: session.version,
+      },
+    }),
+  );
+  const same =
+    (choice.customerId && choice.customerId === session.customer?.id) ||
+    (!choice.customerId && !session.customer && choice.walkInName.trim() === session.customerName);
+  return (
+    <Dialog open onOpenChange={(o) => !o && !save.isPending && onClose()}>
+      <DialogContent
+        title="Change who pays"
+        description={`Now: ${session.customerName}. The bill, membership minutes and credit go to the new customer.`}
+      >
+        <form
+          className="grid gap-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            save.mutate();
+          }}
+        >
+          <Field label="Customer" htmlFor="customer">
+            <CustomerPicker value={choice} onChange={setChoice} />
+          </Field>
+          {save.error && <p className="text-sm text-destructive">{errorText(save.error)}</p>}
+          <Button type="submit" size="lg" loading={save.isPending} disabled={!!same}>
+            {choice.customerId || choice.walkInName.trim()
+              ? `${choice.label || choice.walkInName.trim()} pays`
+              : "Make it a walk-in"}
           </Button>
         </form>
       </DialogContent>

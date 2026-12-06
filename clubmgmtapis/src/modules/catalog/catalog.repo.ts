@@ -149,7 +149,7 @@ export const catalogRepo = {
 
   async findProduct(db: Executor, id: string, forUpdate = false): Promise<Product | undefined> {
     const q = db.select().from(products).where(eq(products.id, id)).limit(1);
-    const [row] = forUpdate ? await q.for("update") : await q;
+    const [row] = forUpdate ? await q.for("no key update") : await q;
     return row;
   },
 

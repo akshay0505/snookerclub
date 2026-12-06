@@ -22,6 +22,48 @@
       "when": 1796457836598,
       "tag": "0002_counter_tabs",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1796461170463,
+      "tag": "0003_inventory",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796462330710,
+      "tag": "0004_credit",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796479838970,
+      "tag": "0005_discounts",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796481876780,
+      "tag": "0006_discount_all_day",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1796485575275,
+      "tag": "0007_membership",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1796495322615,
+      "tag": "0008_dashboard",
+      "breakpoints": true
     }
   ]
 }

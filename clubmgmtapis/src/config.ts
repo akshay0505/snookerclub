@@ -36,6 +36,8 @@ const schema = z
           .min(1, "needs at least one origin"),
       ),
     COOKIE_SECURE: bool.default(true),
+    /** lax: web and API share a site. none: they do not (e.g. API on *.run.app); needs Secure. */
+    COOKIE_SAMESITE: z.enum(["lax", "none"]).default("lax"),
     TRUST_PROXY: z.coerce.number().int().min(0).max(5).default(0),
     /** Per signed-in session. */
     RATE_LIMIT_PER_MIN: z.coerce.number().int().min(10).default(300),
@@ -48,6 +50,10 @@ const schema = z
   .refine((c) => c.JWT_ACCESS_SECRET !== c.JWT_REFRESH_SECRET, {
     path: ["JWT_REFRESH_SECRET"],
     message: "must be different from JWT_ACCESS_SECRET",
+  })
+  .refine((c) => c.COOKIE_SAMESITE !== "none" || c.COOKIE_SECURE, {
+    path: ["COOKIE_SAMESITE"],
+    message: "none requires COOKIE_SECURE=true (browsers reject SameSite=None without Secure)",
   })
   .refine((c) => c.NODE_ENV !== "production" || c.COOKIE_SECURE, {
     path: ["COOKIE_SECURE"],

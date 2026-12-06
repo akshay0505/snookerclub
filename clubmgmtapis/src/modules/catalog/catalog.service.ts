@@ -4,6 +4,7 @@ import { isUniqueViolation } from "../../lib/db-errors.js";
 import { conflict, notFound, unprocessable } from "../../lib/errors.js";
 import { writeAudit, type Actor } from "../audit/audit.js";
 import { catalogRepo } from "./catalog.repo.js";
+import { stockOf } from "../stock/ledger.js";
 import { publicProduct } from "./catalog.serialize.js";
 
 const iso = (d: Date) => d.toISOString();
@@ -189,7 +190,11 @@ export function createCatalogService(deps: { db: Db; now?: () => Date }) {
 
     async listProducts(role: Role, includeInactive: boolean) {
       const rows = await catalogRepo.listProducts(db, role === "admin" && includeInactive);
-      return rows.map((p) => publicProduct(p, role));
+      const stock = await stockOf(
+        db,
+        rows.map((p) => p.id),
+      );
+      return rows.map((p) => publicProduct(p, role, stock.get(p.id) ?? 0));
     },
 
     async createProduct(
@@ -200,6 +205,9 @@ export function createCatalogService(deps: { db: Db; now?: () => Date }) {
         sellingPricePaise: number;
         costPricePaise?: number | null;
         sortOrder?: number;
+        unitsPerBox?: number;
+        lowStockLevel?: number;
+        trackStock?: boolean;
       },
       actor: Actor,
     ) {
@@ -237,6 +245,9 @@ export function createCatalogService(deps: { db: Db; now?: () => Date }) {
         costPricePaise: number | null;
         isActive: boolean;
         sortOrder: number;
+        unitsPerBox: number;
+        lowStockLevel: number;
+        trackStock: boolean;
       }>,
       actor: Actor,
     ) {
@@ -245,15 +256,16 @@ export function createCatalogService(deps: { db: Db; now?: () => Date }) {
           const before = await catalogRepo.findProduct(tx, id, true);
           if (!before) throw notFound("Product");
           const after = await catalogRepo.updateProduct(tx, id, v);
+          const quantity = (await stockOf(tx, [id])).get(id) ?? 0;
           await writeAudit(tx, {
             ...actorFields(actor),
             entityType: "product",
             entityId: id,
             action: "product.update",
-            before: publicProduct(before, "admin"),
-            after: publicProduct(after, "admin"),
+            before: publicProduct(before, "admin", quantity),
+            after: publicProduct(after, "admin", quantity),
           });
-          return publicProduct(after, "admin");
+          return publicProduct(after, "admin", quantity);
         });
       } catch (e) {
         if (isUniqueViolation(e))

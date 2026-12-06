@@ -5,3 +5,5 @@ pnpm-lock.yaml
 **/dist
 clubmgmtapis/drizzle/meta
 docs
+**/.cloudflare
+**/.wrangler
