@@ -77,10 +77,39 @@ async function toError(res: Response): Promise<ApiError> {
 }
 
 /**
+ * Changes (POST, PATCH, DELETE…) still waiting for the server, for the app-wide busy indicator.
+ * Reads (GET) are left out: the board polls in the background and must not flash a spinner.
+ */
+let actionsInFlight = 0;
+const busyListeners = new Set<() => void>();
+const setActions = (n: number) => {
+  actionsInFlight = n;
+  busyListeners.forEach((l) => l());
+};
+export const actionsStore = {
+  subscribe(l: () => void) {
+    busyListeners.add(l);
+    return () => busyListeners.delete(l);
+  },
+  get: () => actionsInFlight,
+  getServer: () => 0,
+};
+
+/**
  * The only way the app talks to the API. Always sends cookies and the CSRF header,
  * retries once after a silent refresh on 401, and sends the user to login if that fails.
  */
 export async function api<T>(path: string, opts: RequestOptions = {}): Promise<T> {
+  if ((opts.method ?? "GET") === "GET") return request<T>(path, opts);
+  setActions(actionsInFlight + 1);
+  try {
+    return await request<T>(path, opts);
+  } finally {
+    setActions(actionsInFlight - 1);
+  }
+}
+
+async function request<T>(path: string, opts: RequestOptions): Promise<T> {
   let res: Response;
   try {
     res = await send(path, opts);

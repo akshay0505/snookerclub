@@ -1,0 +1,2 @@
+ALTER TABLE "sessions" DROP CONSTRAINT "sessions_status_ck";--> statement-breakpoint
+ALTER TABLE "sessions" ADD CONSTRAINT "sessions_status_ck" CHECK ("sessions"."status" in ('open', 'paused', 'closed', 'void', 'reopened', 'held'));

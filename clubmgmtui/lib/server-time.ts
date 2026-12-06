@@ -33,6 +33,12 @@ export function formatDuration(totalSeconds: number) {
   return `${h ? `${h}:` : ""}${mm}:${String(sec).padStart(2, "0")}`;
 }
 
+/** 3725 → "01:02" (hours:minutes, no seconds). */
+export function formatHoursMinutes(totalSeconds: number) {
+  const m = Math.floor(Math.max(0, totalSeconds) / 60);
+  return `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+}
+
 /** Seconds played across segments, with any running segment counted up to `now`. */
 export function playedSeconds(
   segments: { startedAt: string; endedAt: string | null }[],

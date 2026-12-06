@@ -3,6 +3,8 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { api } from "@/lib/api";
+import { useSettings } from "@/lib/auth";
+import { clockText, clubClock, lastOccurrence } from "@/lib/zoned";
 import { errorText } from "@/lib/errors";
 import { keys, useBoard } from "@/lib/queries";
 import type { SessionDetail } from "@/lib/types";
@@ -83,26 +85,97 @@ export function MoveDialog({ session, onClose }: { session: SessionDetail; onClo
   );
 }
 
-/** datetime-local value in the browser's time zone. */
-function toLocalInput(iso: string) {
-  const d = new Date(iso);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
-export function StartTimeDialog({
+/** Carry a stopped game on at a free table: its time so far stays on the same bill. */
+export function PlayAgainDialog({
   session,
   onClose,
 }: {
   session: SessionDetail;
   onClose: () => void;
 }) {
-  const [value, setValue] = useState(toLocalInput(session.startedAt));
+  const board = useBoard();
+  const free = board.data?.tables.filter((t) => !t.session) ?? [];
+  const [picked, setPicked] = useState<string | null>(null);
+  const target = picked ?? (free.some((t) => t.id === session.tableId) ? session.tableId : null);
+  const play = useSessionAction(session.id, onClose, () =>
+    api<Result>(`/sessions/${session.id}/resume`, {
+      method: "POST",
+      body: { tableId: target, version: session.version },
+    }),
+  );
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent
+        title="Play again"
+        description="Pick a free table. The time already played stays on this bill; the new table's rate runs from now."
+      >
+        <div className="grid gap-2">
+          {board.isPending && <p className="text-sm text-muted-foreground">Loading tables…</p>}
+          {board.data && !free.length && (
+            <p className="text-sm text-muted-foreground">No free tables right now.</p>
+          )}
+          {free.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              aria-pressed={target === t.id}
+              onClick={() => setPicked(t.id)}
+              className={`flex min-h-12 items-center justify-between rounded-md border px-3 text-left ${target === t.id ? "border-primary bg-accent" : "hover:bg-muted"}`}
+            >
+              <span className="font-semibold">
+                {t.name}
+                {t.id === session.tableId && (
+                  <span className="ml-2 text-xs font-normal text-muted-foreground">
+                    played here before
+                  </span>
+                )}
+              </span>
+              <span className="text-sm text-muted-foreground">
+                {t.tableTypeName}
+                {t.ratePerHourPaise ? (
+                  <>
+                    {" "}
+                    · <Money paise={t.ratePerHourPaise} />
+                    /h
+                  </>
+                ) : null}
+              </span>
+            </button>
+          ))}
+          {play.error && <p className="text-sm text-destructive">{errorText(play.error)}</p>}
+          <Button
+            className="mt-2"
+            size="lg"
+            disabled={!target}
+            loading={play.isPending}
+            onClick={() => play.mutate()}
+          >
+            Start timer
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export function StartTimeDialog({
+  session,
+  now,
+  onClose,
+}: {
+  session: SessionDetail;
+  /** Server clock (ms), so "yesterday or today" is decided by the server's time. */
+  now: number;
+  onClose: () => void;
+}) {
+  const tz = useSettings().data?.timezone ?? "Asia/Kolkata";
+  const [value, setValue] = useState(() => clubClock(Date.parse(session.startedAt), tz).time);
+  const startAt = lastOccurrence(value, now, tz);
   const [reason, setReason] = useState("");
   const save = useSessionAction(session.id, onClose, () =>
     api<Result>(`/sessions/${session.id}/start-time`, {
       method: "PATCH",
-      body: { startedAt: new Date(value).toISOString(), reason, version: session.version },
+      body: { startedAt: startAt.toISOString(), reason, version: session.version },
     }),
   );
   return (
@@ -118,12 +191,16 @@ export function StartTimeDialog({
             save.mutate();
           }}
         >
-          <Field label="Started at" htmlFor="start-at">
+          <Field
+            label="Started at"
+            htmlFor="start-at"
+            hint={`${clockText(startAt.getTime(), tz)}, ${Math.max(0, Math.round((now - startAt.getTime()) / 60_000))} min ago`}
+          >
             <Input
               id="start-at"
-              type="datetime-local"
+              type="time"
               value={value}
-              onChange={(e) => setValue(e.target.value)}
+              onChange={(e) => e.target.value && setValue(e.target.value)}
               required
             />
           </Field>

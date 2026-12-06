@@ -133,7 +133,8 @@ export function billResultFor(role: Role, r: BillResult) {
 /** Plain JSON for the API. Workers never see cost. */
 export function sessionView(l: LoadedSession, role: Role, now: Date) {
   const s = l.session;
-  const live = s.status === "open" || s.status === "paused" || s.status === "reopened";
+  const live =
+    s.status === "open" || s.status === "paused" || s.status === "reopened" || s.status === "held";
   return {
     id: s.id,
     status: s.status,

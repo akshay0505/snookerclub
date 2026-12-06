@@ -91,7 +91,14 @@ export interface BillInput {
   freeMinuteLots?: FreeMinuteLot[];
 }
 
-export type LineType = "table" | "free_minutes" | "discount" | "item" | "adjustment";
+export type LineType =
+  | "table"
+  | "free_minutes"
+  | "discount"
+  | "item"
+  | "adjustment"
+  /** Brings a total with paise up to the next whole rupee. Always last, never negative. */
+  | "round_off";
 
 export interface BillLine {
   lineType: LineType;

@@ -168,7 +168,7 @@ describe("free minutes: plan test-case table", () => {
     const d = b.lines.find((x) => x.lineType === "discount")!;
     expect(d.meta.discountedMinutes).toBe(40);
     expect(d.amountPaise).toBe(-6_667);
-    expect(b.totalPaise).toBe(13_333 - 6_667);
+    expect(b.totalPaise).toBe(6_700); // 133.33 − 66.67 = ₹66.66, rounded up
   });
 
   it("free minutes never touch items", () => {

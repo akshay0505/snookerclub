@@ -7,6 +7,9 @@ import {
   type SegmentInput,
 } from "../src/index.js";
 
+const tableLines = (b: { lines: { lineType: string; meta: Record<string, unknown> }[] }) =>
+  b.lines.filter((l) => l.lineType === "table");
+
 const T0 = new Date("2026-03-10T14:00:00Z");
 const at = (min: number, sec = 0) => new Date(T0.getTime() + min * 60_000 + sec * 1000);
 const R = (
@@ -81,13 +84,39 @@ describe("billing engine: plan test-case table", () => {
     expect(b.totalPaise).toBe(52_500);
   });
 
-  it("1 min, step 1 → rate/60 rounded to the nearest paisa", () => {
+  it("1 min, step 1 → rate/60 rounded to the nearest paisa on the table line", () => {
+    const table = (r: number) =>
+      bill({ segments: [seg(0, 1, r)], rounding: R(1) }).lines.find((l) => l.lineType === "table")!
+        .amountPaise;
     // ₹250/h = 25000 paise/h → 416.67 paise per minute → 417
-    expect(bill({ segments: [seg(0, 1, 25_000)], rounding: R(1) }).totalPaise).toBe(417);
+    expect(table(25_000)).toBe(417);
     // ₹200/h → exactly 333.33 → 333
-    expect(bill({ segments: [seg(0, 1, 20_000)], rounding: R(1) }).totalPaise).toBe(333);
+    expect(table(20_000)).toBe(333);
     // exact half rounds up: 30 paise/h → 0.5 paise per minute → 1
-    expect(bill({ segments: [seg(0, 1, 30)], rounding: R(1) }).totalPaise).toBe(1);
+    expect(table(30)).toBe(1);
+  });
+
+  it("the total is always rounded up to a whole rupee with a Round off line", () => {
+    const b = bill({ segments: [seg(0, 1, 25_000)], rounding: R(1) });
+    expect(b.totalPaise).toBe(500);
+    expect(b.lines.at(-1)).toMatchObject({
+      lineType: "round_off",
+      description: "Round off",
+      amountPaise: 83,
+      meta: { fromPaise: 417, toPaise: 500 },
+    });
+    // Already whole rupees: no line.
+    const whole = bill({ segments: [seg(0, 60, 20_000)], rounding: R(15) });
+    expect(whole.totalPaise).toBe(20_000);
+    expect(whole.lines.some((l) => l.lineType === "round_off")).toBe(false);
+    // Rounding happens after an adjustment, and is part of the subtotal.
+    const adj = bill({
+      segments: [seg(0, 60, 20_000)],
+      rounding: R(15),
+      adjustment: { amountPaise: -2_050, reason: "Regular" },
+    });
+    expect(adj.totalPaise).toBe(18_000);
+    expect(adj.totalPaise).toBe(adj.subtotalPaise + adj.adjustmentPaise);
   });
 
   it("a partial minute is not counted (59 s grace)", () => {
@@ -128,7 +157,7 @@ describe("billing engine: plan test-case table", () => {
     });
     expect(medium!.amountPaise).toBe(13_333); // 40 × 200/60 = 133.333 → ₹133.33
     expect(royal!.amountPaise).toBe(32_500);
-    expect(b.totalPaise).toBe(45_833);
+    expect(b.totalPaise).toBe(45_900); // ₹458.33 rounded up
   });
 
   it("rounding down with nearest takes minutes back from the last segment first", () => {
@@ -137,7 +166,7 @@ describe("billing engine: plan test-case table", () => {
       rounding: R(15, "nearest"),
     });
     // 67 → 60: Royal 12 → 5
-    expect(b.lines.map((l) => l.meta.billedMinutes)).toEqual([55, 5]);
+    expect(tableLines(b).map((l) => l.meta.billedMinutes)).toEqual([55, 5]);
   });
 
   it("rounding down larger than the last segment spills into earlier segments, never negative", () => {
@@ -146,7 +175,7 @@ describe("billing engine: plan test-case table", () => {
       rounding: R(30, "nearest"),
     });
     // 62 → 60: Royal 2 → 0
-    expect(b.lines.map((l) => l.meta.billedMinutes)).toEqual([60, 0]);
+    expect(tableLines(b).map((l) => l.meta.billedMinutes)).toEqual([60, 0]);
     const c = bill({
       segments: [
         seg(0, 50, 20_000, "t3", "Medium"),
@@ -156,7 +185,7 @@ describe("billing engine: plan test-case table", () => {
       rounding: R(30, "nearest"),
     });
     // 74 → 60: take 14 from the last (22 → 8)
-    expect(c.lines.map((l) => l.meta.billedMinutes)).toEqual([50, 2, 8]);
+    expect(tableLines(c).map((l) => l.meta.billedMinutes)).toEqual([50, 2, 8]);
   });
 
   it("session crossing midnight counts minutes across the date change", () => {

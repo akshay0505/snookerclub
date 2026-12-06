@@ -2,6 +2,7 @@
 
 import { MutationCache, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState } from "react";
+import { BusyIndicator } from "./busy-indicator";
 import { Toaster } from "./ui/toaster";
 
 function makeQueryClient() {
@@ -24,6 +25,7 @@ export function Providers({ children }: { children: React.ReactNode }) {
     <QueryClientProvider client={client}>
       {children}
       <Toaster />
+      <BusyIndicator />
     </QueryClientProvider>
   );
 }

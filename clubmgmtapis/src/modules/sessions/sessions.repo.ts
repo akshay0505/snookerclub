@@ -86,6 +86,13 @@ export const sessionsRepo = {
       .where(and(eq(sessionSegments.sessionId, sessionId), isNull(sessionSegments.endedAt)));
   },
 
+  async setSegmentEnd(db: Executor, segmentId: string, at: Date) {
+    await db
+      .update(sessionSegments)
+      .set({ endedAt: at, updatedAt: new Date() })
+      .where(eq(sessionSegments.id, segmentId));
+  },
+
   async setSegmentStart(db: Executor, segmentId: string, at: Date) {
     await db
       .update(sessionSegments)

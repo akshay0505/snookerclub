@@ -30,7 +30,7 @@ export interface Today {
       sessionId: string;
       tableName: string;
       customerName: string;
-      status: "open" | "paused";
+      status: "open" | "paused" | "held";
       playedSeconds: number;
       estimatePaise: number;
     }[];

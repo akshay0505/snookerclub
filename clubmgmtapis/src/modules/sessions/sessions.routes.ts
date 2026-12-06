@@ -55,13 +55,19 @@ const closeBody = z.object({
   adjustment: adjustmentSchema.nullish(),
   /** Apply the customer's membership minutes to this table's time. Off unless staff choose it. */
   useMembership: z.boolean().optional(),
+  /** When play really ended, if staff could not close on time. Needs a reason. */
+  endedAt: z.iso.datetime({ offset: true }).optional(),
+  endReason: z.string().trim().max(300).optional(),
 });
 const previewQuery = z.object({
+  endedAt: z.iso.datetime({ offset: true }).optional(),
   adjustmentPaise: z.coerce.number().int().optional(),
   adjustmentReason: z.string().max(300).optional(),
   useMembership: z.enum(["0", "1", "true", "false"]).optional(),
 });
-const listQuery = z.object({ status: z.enum(["reopened"]) });
+const reportQuery = z.object({ from: z.iso.date().optional(), to: z.iso.date().optional() });
+const listQuery = z.object({ status: z.enum(["reopened", "held"]) });
+const resumeBody = z.object({ version: version.optional(), tableId: z.uuid().optional() });
 
 export function sessionsRoutes(d: {
   guards: Guards;
@@ -77,8 +83,8 @@ export function sessionsRoutes(d: {
   });
 
   r.get("/sessions", any(), async (req, res) => {
-    parse(listQuery, req.query);
-    res.json(await d.sessions.listReopened(currentUser(req).role));
+    const { status } = parse(listQuery, req.query);
+    res.json(await d.sessions.list(status, currentUser(req).role));
   });
 
   r.post("/sessions", any(), async (req, res) => {
@@ -94,6 +100,10 @@ export function sessionsRoutes(d: {
       currentUser(req).role,
     );
     res.status(201).json(out);
+  });
+
+  r.get("/sessions/report", any(), async (req, res) => {
+    res.json(await d.sessions.report(parse(reportQuery, req.query), currentUser(req).role));
   });
 
   r.get("/sessions/:id", any(), async (req, res) => {
@@ -138,6 +148,17 @@ export function sessionsRoutes(d: {
   r.post("/sessions/:id/resume", any(), async (req, res) => {
     res.json(
       await d.sessions.resume(
+        sid(req.params.id),
+        parse(resumeBody, req.body),
+        actorOf(req),
+        currentUser(req).role,
+      ),
+    );
+  });
+
+  r.post("/sessions/:id/hold", any(), async (req, res) => {
+    res.json(
+      await d.sessions.hold(
         sid(req.params.id),
         parse(versionBody, req.body).version,
         actorOf(req),
@@ -188,7 +209,13 @@ export function sessionsRoutes(d: {
       : null;
     const useMembership = q.useMembership === "1" || q.useMembership === "true";
     res.json(
-      await d.billing.preview(sid(req.params.id), currentUser(req).role, adjustment, useMembership),
+      await d.billing.preview(
+        sid(req.params.id),
+        currentUser(req).role,
+        adjustment,
+        useMembership,
+        q.endedAt ? new Date(q.endedAt) : undefined,
+      ),
     );
   });
 
@@ -196,7 +223,13 @@ export function sessionsRoutes(d: {
     const user = currentUser(req);
     const b = parse(closeBody, req.body);
     const idem = idempotencyFrom(req, user.id, "session.close");
-    const out = await d.billing.close(sid(req.params.id), b, idem, actorOf(req), user.role);
+    const out = await d.billing.close(
+      sid(req.params.id),
+      { ...b, endedAt: b.endedAt ? new Date(b.endedAt) : undefined },
+      idem,
+      actorOf(req),
+      user.role,
+    );
     if (out.replayed) res.setHeader("Idempotent-Replayed", "true");
     res.status(out.status).json(out.body);
   });

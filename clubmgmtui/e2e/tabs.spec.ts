@@ -120,6 +120,19 @@ test("several open tabs at once, each paid separately", async ({ page }, info) =
   await expect(
     page.getByRole("link", { name: new RegExp(`Dev ${info.project.name}`) }),
   ).toBeVisible();
+
+  // Dev's tab was opened with just a name: save Dev as a customer while paying, then credit.
+  const dev = `Dev ${info.project.name}`;
+  await page.getByRole("link", { name: new RegExp(dev) }).click();
+  await page.getByRole("button", { name: "Pay now" }).click();
+  const pay = page.getByRole("dialog");
+  await expect(pay.getByRole("button", { name: "All credit" })).toHaveCount(0);
+  await pay.getByRole("button", { name: `Save "${dev}" as a customer` }).click();
+  await pay.getByRole("button", { name: "Save customer" }).click();
+  await pay.getByRole("button", { name: "All credit" }).click();
+  await pay.getByRole("button", { name: /Confirm payment · ₹20/ }).click();
+  await expect(page).toHaveURL(/\/bills\/view\/\?id=/);
+  await expect(page.getByText(/credit\W*₹\s*20/i)).toBeVisible();
 });
 
 test("cigarettes are one tap; a search result adds on selection", async ({ page }) => {

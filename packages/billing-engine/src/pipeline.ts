@@ -10,7 +10,7 @@ import {
 
 import { discounts as discountsStep } from "./discounts.js";
 
-export const ENGINE_VERSION = "1.3.0";
+export const ENGINE_VERSION = "1.4.0";
 
 /** Consecutive segments on the same table at the same rate, billed as one line. */
 export interface SegmentGroup {
@@ -322,6 +322,30 @@ export const adjustment: BillStep = {
   },
 };
 
+/**
+ * Step 6: the bill is always paid in whole rupees, rounded up. Any paise left on the total
+ * become one "Round off" line (1 to 99 paise), so the bill shows exactly why it went up.
+ */
+export const roundOff: BillStep = {
+  name: "roundOff",
+  run(ctx) {
+    const total = ctx.lines.reduce((s, l) => s + l.amountPaise, 0);
+    const paise = ((total % 100) + 100) % 100;
+    if (paise === 0) return;
+    const up = 100 - paise;
+    ctx.lines.push({
+      lineType: "round_off",
+      description: "Round off",
+      quantity: 1,
+      unitAmountPaise: up,
+      amountPaise: up,
+      productId: null,
+      unitCostPaise: null,
+      meta: { fromPaise: total, toPaise: total + up },
+    });
+  },
+};
+
 /** Steps in order. Later phases insert steps (discounts, free minutes) into this list. */
 export const DEFAULT_STEPS: readonly BillStep[] = [
   normalizeSegments,
@@ -331,9 +355,10 @@ export const DEFAULT_STEPS: readonly BillStep[] = [
   discountsStep,
   itemLines,
   adjustment,
+  roundOff,
 ];
 
-/** Step 6 (always last): totals. Pure: no database, no clock. */
+/** Step 7 (always last): totals. Pure: no database, no clock. */
 export function computeBill(
   input: BillInput,
   steps: readonly BillStep[] = DEFAULT_STEPS,

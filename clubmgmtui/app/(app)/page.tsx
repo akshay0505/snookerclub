@@ -5,9 +5,8 @@ import Link from "next/link";
 import { Pause, Play, Plus, RotateCcw, Tag, Ticket } from "lucide-react";
 import { useState } from "react";
 import { PageHeader } from "@/components/app-shell";
-import { CreditSummaryCard } from "@/components/customers/credit-summary-card";
-import { LowStockBanner } from "@/components/inventory/low-stock-banner";
 import { Money } from "@/components/money";
+import { SessionsReport } from "@/components/session/sessions-report";
 import { StartSessionDialog } from "@/components/session/start-session-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -15,7 +14,7 @@ import { Card } from "@/components/ui/card";
 import { PageSpinner } from "@/components/ui/spinner";
 import { errorText } from "@/lib/errors";
 import { useBoard, useReopened } from "@/lib/queries";
-import { formatDuration, playedSeconds, useServerNow } from "@/lib/server-time";
+import { formatHoursMinutes, playedSeconds, useServerNow } from "@/lib/server-time";
 import type { BoardTable } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -112,7 +111,7 @@ function TableCard({
           )}
           aria-label="Time played"
         >
-          {formatDuration(seconds)}
+          {formatHoursMinutes(seconds)}
         </p>
         <dl className="grid grid-cols-3 gap-2 text-sm">
           <div>
@@ -173,7 +172,6 @@ export default function BoardPage() {
           </Link>
         }
       />
-      <LowStockBanner />
       {isPending ? (
         <PageSpinner />
       ) : error ? (
@@ -186,9 +184,7 @@ export default function BoardPage() {
         </div>
       )}
 
-      <div className="mt-6 max-w-md">
-        <CreditSummaryCard compact />
-      </div>
+      <SessionsReport />
 
       {!!reopened.data?.items.length && (
         <section className="mt-8" aria-label="Reopened bills">

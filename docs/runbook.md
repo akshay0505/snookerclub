@@ -126,6 +126,21 @@ Dashboard, reports, day closing and cash entries are admin only (the API refuses
 Insight thresholds have defaults (see `INSIGHT_DEFAULTS` in `settings.repo.ts`) and can be
 changed through `PATCH /settings` `insightSettings`.
 
+### Bills rounded up to whole rupees (engine 1.4.0)
+
+Migration `0009` allows a "Round off" bill line. From this release every new bill total is
+rounded **up** to the next whole rupee, shown as its own line (1 to 99 paise). Bills closed
+before keep their exact paise.
+
+### Stop for now, pay later
+
+Migration `0010` adds the session status `held`. "Stop for now" on a session ends its clock and
+frees the table; the game waits under "Stopped, pay later" on the board. "Play again" (or the
+Start dialog of any free table) carries it on with that table's rate; the gap is never billed and
+everything is paid on one bill. Stopped games appear on the dashboard's running list as
+"stopped, pays later" but do not count as busy tables. Check that list is empty before closing
+the day.
+
 ### First admin on a new environment
 
 Run once, inside the API container or anywhere with the database URL:

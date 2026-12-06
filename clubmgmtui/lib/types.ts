@@ -190,11 +190,13 @@ export interface Segment {
   endedAt: string | null;
 }
 
-export type SessionStatus = "open" | "paused" | "closed" | "void" | "reopened";
+/** "held": stopped for now, pays later. The table is free; the game can carry on at any table. */
+export type SessionStatus = "open" | "paused" | "closed" | "void" | "reopened" | "held";
 
 export interface BillLine {
   id?: string;
-  lineType: "table" | "free_minutes" | "discount" | "item" | "adjustment" | "recharge";
+  lineType:
+    "table" | "free_minutes" | "discount" | "item" | "adjustment" | "recharge" | "round_off";
   description: string;
   quantity: number;
   unitAmountPaise: number;

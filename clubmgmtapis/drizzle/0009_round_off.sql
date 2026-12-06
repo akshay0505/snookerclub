@@ -1,0 +1,2 @@
+ALTER TABLE "bill_lines" DROP CONSTRAINT "bill_lines_type_ck";--> statement-breakpoint
+ALTER TABLE "bill_lines" ADD CONSTRAINT "bill_lines_type_ck" CHECK ("bill_lines"."line_type" in ('table', 'free_minutes', 'discount', 'item', 'adjustment', 'recharge', 'round_off'));

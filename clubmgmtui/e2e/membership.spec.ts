@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { addProduct } from "./helpers";
+import { addProduct, startedMinutesAgo } from "./helpers";
 
 async function login(page: Page) {
   await page.goto("/login/");
@@ -61,7 +61,7 @@ test("buy membership minutes; the loser is switched in and uses them at close, r
   await page.getByRole("button", { name: `Start ${table}` }).click();
   const start = page.getByRole("dialog");
   await start.getByPlaceholder("Name or phone, or leave empty").fill("Winner Walk-in");
-  await start.getByLabel("Started").selectOption("60");
+  await startedMinutesAgo(start, 60);
   await start.getByRole("button", { name: /Start timer/ }).click();
   await expect(page.getByRole("heading", { name: new RegExp(`^${table}`) })).toBeVisible();
 

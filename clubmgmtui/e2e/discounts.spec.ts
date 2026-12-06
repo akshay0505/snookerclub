@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { startedMinutesAgo } from "./helpers";
 
 async function login(page: Page) {
   await page.goto("/login/");
@@ -59,7 +60,7 @@ test("admin creates an offer; the board tags the table; the bill shows the disco
 
   // 3. Start, close: the bill has a separate discount line naming the offer.
   await page.getByRole("button", { name: `Start ${table}` }).click();
-  await page.getByRole("dialog").getByLabel("Started").selectOption("30");
+  await startedMinutesAgo(page.getByRole("dialog"), 30);
   await page
     .getByRole("dialog")
     .getByRole("button", { name: /Start timer/ })
