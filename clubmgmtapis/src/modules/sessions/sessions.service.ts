@@ -10,6 +10,7 @@ import { ruleAppliesAt } from "@snooker/billing-engine";
 import { activeDiscountRules } from "../discounts/discounts.rules.js";
 import { settingsRepo } from "../settings/settings.repo.js";
 import { deductStock, reverseStock } from "../stock/ledger.js";
+import { sessionReport } from "./session-report.js";
 import { sessionsRepo } from "./sessions.repo.js";
 
 const MAX_BACKDATE_MS = 12 * 3_600_000;
@@ -101,6 +102,9 @@ export function createSessionsService(deps: { db: Db; now: () => Date }) {
   return {
     view,
 
+    /** Every session in a range of business days, with its bill broken into columns. */
+    report: (f: { from?: string; to?: string }, role: Role) => sessionReport(db, now(), f, role),
+
     async start(
       v: {
         tableId: string;
@@ -181,18 +185,28 @@ export function createSessionsService(deps: { db: Db; now: () => Date }) {
       });
     },
 
-    resume(id: string, version: number | undefined, actor: Actor, role: Role) {
+    /**
+     * Carry on playing. A paused game carries on at its own table; a held game carries on at
+     * `tableId` (any free table, its own rate from now), or its last table when none is given.
+     */
+    resume(id: string, v: { version?: number; tableId?: string }, actor: Actor, role: Role) {
       return mutate(id, actor, role, "session.resume", async (tx, s, at) => {
         assertEditable(s);
-        assertVersion(s, version);
-        if (s.status !== "paused")
-          throw conflict("NOT_PAUSED", "Only a paused session can be resumed");
-        const table = await catalogRepo.findTable(tx, s.tableId);
+        assertVersion(s, v.version);
+        if (s.status !== "paused" && s.status !== "held")
+          throw conflict("NOT_PAUSED", "Only a paused or stopped game can be carried on");
+        if (s.status === "paused" && v.tableId && v.tableId !== s.tableId)
+          throw unprocessable("MOVE_FIRST", "Move the session to change its table");
+        const table = await catalogRepo.findTable(tx, v.tableId ?? s.tableId, true);
         if (!table?.isActive)
           throw unprocessable(
             "TABLE_INACTIVE",
-            "This table is no longer in use. Move the session first",
+            s.status === "held"
+              ? "This table does not exist or is not in use. Pick another table"
+              : "This table is no longer in use. Move the session first",
           );
+        if (s.status === "held" && (await sessionsRepo.liveSessionOnTable(tx, table.id)))
+          throw tableBusy();
         const rate = await rateFor(tx, table.tableTypeId, at);
         await sessionsRepo.insertSegment(tx, {
           sessionId: s.id,
@@ -201,8 +215,35 @@ export function createSessionsService(deps: { db: Db; now: () => Date }) {
           ratePerHourPaise: rate,
           startedAt: at,
         });
-        await sessionsRepo.update(tx, s.id, { status: "open" });
-        return { after: { resumedAt: at.toISOString(), ratePerHourPaise: rate } };
+        await sessionsRepo.update(tx, s.id, { status: "open", tableId: table.id });
+        return {
+          before: { status: s.status, tableId: s.tableId },
+          after: {
+            resumedAt: at.toISOString(),
+            tableId: table.id,
+            tableName: table.name,
+            ratePerHourPaise: rate,
+          },
+        };
+      });
+    },
+
+    /**
+     * Stop for now, pay later: the clock stops and the table is freed for others. The time and
+     * items so far wait unpaid in the stopped list until the game carries on or is closed.
+     */
+    hold(id: string, version: number | undefined, actor: Actor, role: Role) {
+      return mutate(id, actor, role, "session.hold", async (tx, s, at) => {
+        assertEditable(s);
+        assertVersion(s, version);
+        if (s.status !== "open" && s.status !== "paused")
+          throw conflict("NOT_ON_TABLE", "Only a game on a table can be stopped for later");
+        await sessionsRepo.endRunningSegment(tx, s.id, at);
+        await sessionsRepo.update(tx, s.id, { status: "held" });
+        return {
+          before: { status: s.status },
+          after: { status: "held", heldAt: at.toISOString() },
+        };
       });
     },
 
@@ -212,6 +253,8 @@ export function createSessionsService(deps: { db: Db; now: () => Date }) {
         assertVersion(s, v.version);
         if (s.status === "reopened")
           throw unprocessable("SESSION_REOPENED", "A reopened session cannot be moved");
+        if (s.status === "held")
+          throw unprocessable("SESSION_HELD", "Carry the game on at a table instead");
         if (v.tableId === s.tableId)
           throw unprocessable("SAME_TABLE", "The session is already on this table");
         const target = await catalogRepo.findTable(tx, v.tableId, true);
@@ -373,9 +416,9 @@ export function createSessionsService(deps: { db: Db; now: () => Date }) {
       });
     },
 
-    async listReopened(role: Role) {
+    async list(status: "reopened" | "held", role: Role) {
       const at = now();
-      const rows = await sessionsRepo.listByStatus(db, ["reopened"]);
+      const rows = await sessionsRepo.listByStatus(db, [status]);
       const items = await Promise.all(
         rows.map(async (s) => sessionView(await loadSession(db, s, at), role, at)),
       );

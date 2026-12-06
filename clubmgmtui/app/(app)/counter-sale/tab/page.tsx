@@ -3,7 +3,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ArrowLeft, ArrowRightLeft, Ban, Receipt, Trash2, Wallet } from "lucide-react";
+import { ArrowLeft, ArrowRightLeft, Ban, Loader2, Receipt, Trash2, Wallet } from "lucide-react";
 import { Suspense, useState } from "react";
 import { Money } from "@/components/money";
 import { ProductPicker } from "@/components/product-picker";
@@ -15,11 +15,12 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { PageSpinner } from "@/components/ui/spinner";
 import { toast } from "@/components/ui/toaster";
 import { api } from "@/lib/api";
-import { useMe } from "@/lib/auth";
+import { useMe, useSettings } from "@/lib/auth";
 import { errorText } from "@/lib/errors";
 import { keys, useProducts, useTab } from "@/lib/queries";
 import type { CounterTab, Product } from "@/lib/types";
 import { formatDateTime, itemsLabel } from "@/lib/utils";
+import { clockText } from "@/lib/zoned";
 
 const STATUS: Record<CounterTab["status"], string> = {
   open: "Open",
@@ -32,6 +33,7 @@ function TabScreen({ id }: { id: string }) {
   const { data: tab, isPending, error } = useTab(id);
   const { data: products } = useProducts();
   const { data: me } = useMe();
+  const tz = useSettings().data?.timezone ?? "Asia/Kolkata";
   const qc = useQueryClient();
   const router = useRouter();
   const [dialog, setDialog] = useState<"pay" | "move" | null>(null);
@@ -56,10 +58,23 @@ function TabScreen({ id }: { id: string }) {
     },
     onError: onFail,
   });
+  // No confirm: a wrong tap is fixed with Undo, which adds the same product and quantity back.
   const remove = useMutation({
-    mutationFn: (itemId: string) =>
-      api<{ tab: CounterTab }>(`/counter-tabs/${id}/items/${itemId}`, { method: "DELETE" }),
-    onSuccess: apply,
+    mutationFn: (item: CounterTab["items"][number]) =>
+      api<{ tab: CounterTab }>(`/counter-tabs/${id}/items/${item.id}`, { method: "DELETE" }),
+    onSuccess: (r, item) => {
+      apply(r);
+      toast(`Removed ${item.quantity > 1 ? `${item.quantity} × ` : ""}${item.productName}`, {
+        action: {
+          label: "Undo",
+          onClick: () =>
+            api<{ tab: CounterTab }>(`/counter-tabs/${id}/items`, {
+              method: "POST",
+              body: { productId: item.productId, quantity: item.quantity },
+            }).then(apply, onFail),
+        },
+      });
+    },
     onError: onFail,
   });
   const cancel = useMutation({
@@ -157,6 +172,7 @@ function TabScreen({ id }: { id: string }) {
               onPick={(p) => add.mutate(p)}
               disabled={add.isPending}
               counts={counts}
+              adding={add.isPending ? add.variables : null}
             />
           </section>
         )}
@@ -164,7 +180,7 @@ function TabScreen({ id }: { id: string }) {
 
       <aside className="grid content-start gap-3">
         <h2 className="font-semibold">Items on this tab</h2>
-        {!tab.items.length ? (
+        {!tab.items.length && !add.isPending ? (
           <EmptyState
             icon={Receipt}
             title="No items yet"
@@ -172,6 +188,14 @@ function TabScreen({ id }: { id: string }) {
           />
         ) : (
           <ul className="grid gap-2">
+            {add.isPending && add.variables && (
+              <li>
+                <Card className="flex items-center gap-2 border-dashed p-3 text-muted-foreground">
+                  <Loader2 className="size-4 animate-spin text-primary" aria-hidden />
+                  <span className="truncate">Adding {add.variables.name}…</span>
+                </Card>
+              </li>
+            )}
             {tab.items.map((i) => (
               <li key={i.id}>
                 <Card className="flex items-center justify-between gap-2 p-3">
@@ -181,7 +205,7 @@ function TabScreen({ id }: { id: string }) {
                       {i.productName}
                     </p>
                     <p className="text-xs text-muted-foreground">
-                      <Money paise={i.amountPaise} /> · {i.addedByName}
+                      <Money paise={i.amountPaise} /> · {clockText(i.addedAt, tz)} · {i.addedByName}
                     </p>
                   </div>
                   {open && (
@@ -190,9 +214,13 @@ function TabScreen({ id }: { id: string }) {
                       size="icon"
                       aria-label={`Remove ${i.productName}`}
                       disabled={remove.isPending}
-                      onClick={() => confirm(`Remove ${i.productName}?`) && remove.mutate(i.id)}
+                      onClick={() => remove.mutate(i)}
                     >
-                      <Trash2 className="text-destructive" />
+                      {remove.isPending && remove.variables?.id === i.id ? (
+                        <Loader2 className="animate-spin text-destructive" aria-hidden />
+                      ) : (
+                        <Trash2 className="text-destructive" />
+                      )}
                     </Button>
                   )}
                 </Card>

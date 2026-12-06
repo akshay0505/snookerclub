@@ -14,6 +14,7 @@ import {
   loadSession,
   membershipMinutesFor,
   billResultFor,
+  type LoadedSession,
 } from "../sessions/billing-input.js";
 import { assertEditable, assertVersion } from "../sessions/sessions.service.js";
 import { sessionsRepo } from "../sessions/sessions.repo.js";
@@ -201,19 +202,60 @@ export function createBillingService(deps: { db: Db; now: () => Date }) {
 
   const billView = billViewOf;
 
+  /**
+   * A corrected end time, for a game that finished before staff could close it (the internet
+   * was down, or they forgot). It becomes the end of the last stretch of play. It must be after
+   * that stretch started, not in the future, at most 24 hours ago, and for a paused or stopped
+   * game no later than when it was paused or stopped.
+   */
+  function checkEnd(loaded: LoadedSession, endedAt: Date, at: Date) {
+    const last = loaded.segments.at(-1);
+    if (!last) throw unprocessable("NO_SEGMENTS", "This session has no time to end");
+    if (endedAt.getTime() > at.getTime() + 60_000)
+      throw unprocessable("END_IN_FUTURE", "End time cannot be in the future");
+    if (endedAt.getTime() <= last.startedAt.getTime())
+      throw unprocessable(
+        "END_BEFORE_START",
+        `End time must be after play started on ${last.tableName}`,
+        { lastStartedAt: last.startedAt.toISOString() },
+      );
+    if (endedAt.getTime() < at.getTime() - 24 * 3_600_000)
+      throw unprocessable("END_TOO_OLD", "End time can be at most 24 hours ago");
+    const s = loaded.session;
+    if ((s.status === "paused" || s.status === "held") && last.endedAt && endedAt > last.endedAt)
+      throw unprocessable(
+        "END_AFTER_STOP",
+        "The game was paused or stopped earlier. The end can only move earlier",
+        { stoppedAt: last.endedAt.toISOString() },
+      );
+    return endedAt > at ? at : endedAt;
+  }
+
+  /** The session as if its last stretch ended at `endedAt`. */
+  function endedAtTime(loaded: LoadedSession, endedAt: Date): LoadedSession {
+    return {
+      ...loaded,
+      segments: loaded.segments.map((g, i) =>
+        i === loaded.segments.length - 1 ? { ...g, endedAt } : g,
+      ),
+    };
+  }
+
   return {
     async preview(
       sessionId: string,
       role: Role,
       adjustment?: AdjustmentBody | null,
       useMembership = false,
+      endedAt?: Date,
     ) {
       checkAdjustmentAllowed(role, adjustment);
       const s = await sessionsRepo.find(db, sessionId);
       if (!s) throw notFound("Session");
       assertEditable(s);
       const at = now();
-      const loaded = await loadSession(db, s, at);
+      let loaded = await loadSession(db, s, at);
+      if (endedAt) loaded = endedAtTime(loaded, checkEnd(loaded, endedAt, at));
       const result = runEngine(() =>
         computeBill(engineInput(loaded, at, adjustment, useMembership)),
       );
@@ -259,6 +301,9 @@ export function createBillingService(deps: { db: Db; now: () => Date }) {
         payments: PaymentInput[];
         adjustment?: AdjustmentBody | null;
         useMembership?: boolean;
+        /** When play really ended, if earlier than now. Needs `endReason`. */
+        endedAt?: Date;
+        endReason?: string;
       },
       idem: IdempotencyRequest,
       actor: Actor,
@@ -272,6 +317,21 @@ export function createBillingService(deps: { db: Db; now: () => Date }) {
         assertVersion(s, v.version);
         const at = now();
         await sessionsRepo.endRunningSegment(tx, s.id, at);
+        let endedAt = at;
+        let endChange: { from: string; to: string; reason: string } | null = null;
+        if (v.endedAt) {
+          if (!v.endReason || v.endReason.trim().length < 3)
+            throw unprocessable("REASON_REQUIRED", "Say why the end time is changed");
+          const before = await loadSession(tx, s, at);
+          const last = before.segments.at(-1)!;
+          endedAt = checkEnd(before, v.endedAt, at);
+          await sessionsRepo.setSegmentEnd(tx, last.id, endedAt);
+          endChange = {
+            from: (last.endedAt ?? at).toISOString(),
+            to: endedAt.toISOString(),
+            reason: v.endReason.trim(),
+          };
+        }
         // Lock the member first: their membership minutes are read and used under this lock.
         if (s.customerId) await lockCustomer(tx, s.customerId);
         const loaded = await loadSession(tx, s, at);
@@ -298,7 +358,7 @@ export function createBillingService(deps: { db: Db; now: () => Date }) {
         });
         await sessionsRepo.update(tx, s.id, {
           status: "closed",
-          endedAt: at,
+          endedAt,
           closedBy: actor.userId,
         });
         await writeAudit(tx, {
@@ -315,8 +375,15 @@ export function createBillingService(deps: { db: Db; now: () => Date }) {
             billedMinutes: result.time?.billedMinutes ?? 0,
             payments: v.payments.map((p) => ({ method: p.method, amountPaise: p.amountPaise })),
             adjustmentPaise: result.adjustmentPaise,
+            ...(endChange ? { endTimeChanged: endChange } : {}),
           },
-          reason: result.adjustmentPaise ? (v.adjustment?.reason ?? null) : null,
+          reason:
+            [
+              result.adjustmentPaise ? v.adjustment?.reason : null,
+              endChange ? `End time: ${endChange.reason}` : null,
+            ]
+              .filter(Boolean)
+              .join(" · ") || null,
         });
         return { bill: await billView(tx, bill, role) };
       });

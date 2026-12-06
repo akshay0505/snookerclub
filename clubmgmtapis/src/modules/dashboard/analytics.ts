@@ -84,7 +84,8 @@ export function createAnalytics(deps: { db: Db }) {
     const segs = await segmentsBetween(db, start, end, ctx.now);
     const h = hoursByDay(segs, ctx.clock);
 
-    const live = await sessionsRepo.listByStatus(db, ["open", "paused"]);
+    // Stopped-for-later games are listed too: their money is still to come in.
+    const live = await sessionsRepo.listByStatus(db, ["open", "paused", "held"]);
     const running = [];
     let runningEstimate = 0;
     for (const s of live) {
@@ -131,7 +132,11 @@ export function createAnalytics(deps: { db: Db }) {
         byTable: h.byTable.sort((a, b) => a.name.localeCompare(b.name)),
         byType: h.byType.sort((a, b) => a.name.localeCompare(b.name)),
       },
-      running: { count: running.length, ofTables: num(tables[0]?.n), sessions: running },
+      running: {
+        count: running.filter((r) => r.status !== "held").length,
+        ofTables: num(tables[0]?.n),
+        sessions: running,
+      },
       earned: {
         totalPaise: rev.totalPaise,
         tablePaise: rev.tablePaise,

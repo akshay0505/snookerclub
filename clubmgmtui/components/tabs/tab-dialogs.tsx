@@ -87,9 +87,19 @@ export function PayTabDialog({ tab, onClose }: { tab: CounterTab; onClose: () =>
   const qc = useQueryClient();
   const router = useRouter();
   const [pay, setPay] = useState<PaymentState>({ payments: [], remainingPaise: 0, valid: false });
-  const credit = useCreditInfo(tab.customerId);
+  // Credit needs a saved customer: a tab opened with just a name can be linked to one here.
+  const [customer, setCustomer] = useState<CustomerChoice>(
+    tab.customerId
+      ? { customerId: tab.customerId, walkInName: "", label: tab.customerName }
+      : { customerId: null, walkInName: tab.customerName, label: "" },
+  );
+  const credit = useCreditInfo(customer.customerId);
   const onPay = useCallback((s: PaymentState) => setPay(s), []);
-  const body = { version: tab.version, payments: pay.payments };
+  const body = {
+    version: tab.version,
+    payments: pay.payments,
+    ...(customer.customerId ? { customerId: customer.customerId } : {}),
+  };
   const idem = useIdempotencyKey(body);
   const close = useMutation({
     mutationFn: () =>
@@ -118,8 +128,16 @@ export function PayTabDialog({ tab, onClose }: { tab: CounterTab; onClose: () =>
             <span className="text-lg font-semibold">Total</span>
             <Money paise={tab.totalPaise} className="text-2xl font-bold" />
           </div>
+          <Field label="Customer (needed for credit)" htmlFor="customer">
+            <CustomerPicker value={customer} onChange={setCustomer} />
+          </Field>
+          {!customer.customerId && (
+            <p className="-mt-2 text-xs text-muted-foreground">
+              To put this on credit, pick the customer or save them as a new customer.
+            </p>
+          )}
           <PaymentEntry
-            key={tab.totalPaise}
+            key={`${tab.totalPaise}-${customer.customerId ?? ""}`}
             totalPaise={tab.totalPaise}
             onChange={onPay}
             credit={credit}

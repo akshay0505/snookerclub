@@ -255,8 +255,12 @@ export const customers = pgTable(
 
 // ---------------------------------------------------------------- Phase 1: sessions
 
-/** 'reopened' = a closed bill was reversed by an admin; held for correction, not on the table board. */
-export const SESSION_STATUSES = ["open", "paused", "closed", "void", "reopened"] as const;
+/**
+ * 'reopened' = a closed bill was reversed by an admin; held for correction, not on the table board.
+ * 'held' = players stopped for now and will pay later: the table is free, the time so far waits
+ * unpaid, and the game can carry on at any free table.
+ */
+export const SESSION_STATUSES = ["open", "paused", "closed", "void", "reopened", "held"] as const;
 export type SessionStatus = (typeof SESSION_STATUSES)[number];
 
 export const sessions = pgTable(
@@ -284,7 +288,7 @@ export const sessions = pgTable(
     index("sessions_status_idx").on(t.status),
     check(
       "sessions_status_ck",
-      sql`${t.status} in ('open', 'paused', 'closed', 'void', 'reopened')`,
+      sql`${t.status} in ('open', 'paused', 'closed', 'void', 'reopened', 'held')`,
     ),
   ],
 );
@@ -398,6 +402,7 @@ export const BILL_LINE_TYPES = [
   "item",
   "adjustment",
   "recharge",
+  "round_off",
 ] as const;
 
 export const billLines = pgTable(
@@ -423,7 +428,7 @@ export const billLines = pgTable(
     index("bill_lines_bill_type_idx").on(t.billId, t.lineType),
     check(
       "bill_lines_type_ck",
-      sql`${t.lineType} in ('table', 'free_minutes', 'discount', 'item', 'adjustment', 'recharge')`,
+      sql`${t.lineType} in ('table', 'free_minutes', 'discount', 'item', 'adjustment', 'recharge', 'round_off')`,
     ),
     check("bill_lines_qty_ck", sql`${t.quantity} > 0`),
   ],

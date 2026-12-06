@@ -9,8 +9,10 @@ import {
   ArrowRightLeft,
   Ban,
   Clock,
+  Loader2,
   Pause,
   Play,
+  PauseOctagon,
   Receipt,
   ShoppingBasket,
   Trash2,
@@ -24,6 +26,7 @@ import { CloseDialog } from "@/components/session/close-dialog";
 import {
   CustomerDialog,
   MoveDialog,
+  PlayAgainDialog,
   StartTimeDialog,
   VoidDialog,
 } from "@/components/session/session-dialogs";
@@ -34,15 +37,15 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { PageSpinner } from "@/components/ui/spinner";
 import { toast } from "@/components/ui/toaster";
 import { api } from "@/lib/api";
-import { useMe } from "@/lib/auth";
+import { useMe, useSettings } from "@/lib/auth";
 import { errorText } from "@/lib/errors";
 import { keys, useProducts, useSession } from "@/lib/queries";
-import { formatDuration, playedSeconds, useServerNow } from "@/lib/server-time";
+import { formatHoursMinutes, playedSeconds, useServerNow } from "@/lib/server-time";
+import { clockText } from "@/lib/zoned";
 import type { Product, SessionDetail } from "@/lib/types";
-import { formatDateTime } from "@/lib/utils";
 
 type Result = { serverNow: string; session: SessionDetail };
-type DialogName = "close" | "move" | "start" | "void" | "tab" | "customer" | null;
+type DialogName = "close" | "move" | "start" | "void" | "tab" | "customer" | "again" | null;
 
 const STATUS: Record<
   SessionDetail["status"],
@@ -51,6 +54,7 @@ const STATUS: Record<
   open: { label: "Playing", variant: "default" },
   paused: { label: "Paused", variant: "warning" },
   reopened: { label: "Reopened", variant: "warning" },
+  held: { label: "Stopped · pays later", variant: "warning" },
   closed: { label: "Closed", variant: "muted" },
   void: { label: "Void", variant: "destructive" },
 };
@@ -62,6 +66,7 @@ function SessionScreen({ id }: { id: string }) {
   const qc = useQueryClient();
   const router = useRouter();
   const now = useServerNow(data?.serverNow);
+  const tz = useSettings().data?.timezone ?? "Asia/Kolkata";
   const [dialog, setDialog] = useState<DialogName>(null);
 
   const apply = (r: Result) => {
@@ -81,6 +86,19 @@ function SessionScreen({ id }: { id: string }) {
     onSuccess: apply,
     onError: onFail,
   });
+  const hold = useMutation({
+    mutationFn: () =>
+      api<Result>(`/sessions/${id}/hold`, {
+        method: "POST",
+        body: { version: data?.session.version },
+      }),
+    onSuccess: (r) => {
+      apply(r);
+      toast.success(`${r.session.tableName} is free. ${r.session.customerName} pays later`);
+      router.push("/");
+    },
+    onError: onFail,
+  });
   const addItem = useMutation({
     mutationFn: (p: Product) =>
       api<Result>(`/sessions/${id}/items`, {
@@ -93,10 +111,24 @@ function SessionScreen({ id }: { id: string }) {
     },
     onError: onFail,
   });
+  type Line = SessionDetail["items"][number];
+  // No confirm: a wrong tap is fixed with Undo, which adds the same product and quantity back.
   const removeItem = useMutation({
-    mutationFn: (itemId: string) =>
-      api<Result>(`/sessions/${id}/items/${itemId}`, { method: "DELETE" }),
-    onSuccess: apply,
+    mutationFn: (item: Line) =>
+      api<Result>(`/sessions/${id}/items/${item.id}`, { method: "DELETE" }),
+    onSuccess: (r, item) => {
+      apply(r);
+      toast(`Removed ${item.quantity > 1 ? `${item.quantity} × ` : ""}${item.productName}`, {
+        action: {
+          label: "Undo",
+          onClick: () =>
+            api<Result>(`/sessions/${id}/items`, {
+              method: "POST",
+              body: { productId: item.productId, quantity: item.quantity },
+            }).then(apply, onFail),
+        },
+      });
+    },
     onError: onFail,
   });
 
@@ -104,7 +136,9 @@ function SessionScreen({ id }: { id: string }) {
   if (error || !data) return <p className="text-destructive">{errorText(error)}</p>;
 
   const s = data.session;
-  const editable = s.status === "open" || s.status === "paused" || s.status === "reopened";
+  const editable =
+    s.status === "open" || s.status === "paused" || s.status === "reopened" || s.status === "held";
+  const held = s.status === "held";
   const seconds = playedSeconds(s.segments, now);
   let tableCharge = s.estimate?.tableChargePaise ?? 0;
   if (s.status === "open") {
@@ -128,7 +162,7 @@ function SessionScreen({ id }: { id: string }) {
     (acc, i) => ({ ...acc, [i.productId]: (acc[i.productId] ?? 0) + i.quantity }),
     {},
   );
-  const busy = toggle.isPending || addItem.isPending || removeItem.isPending;
+  const busy = toggle.isPending || hold.isPending || addItem.isPending || removeItem.isPending;
 
   return (
     <div className="grid gap-5 lg:grid-cols-[1fr_22rem]">
@@ -143,9 +177,9 @@ function SessionScreen({ id }: { id: string }) {
           </Link>
           <div className="min-w-0 flex-1">
             <h1 className="truncate text-2xl font-bold">
-              {s.tableName} · {s.customerName}
+              {held ? s.customerName : `${s.tableName} · ${s.customerName}`}
             </h1>
-            <p className="text-sm text-muted-foreground">Started {formatDateTime(s.startedAt)}</p>
+            <p className="text-sm text-muted-foreground">Started {clockText(s.startedAt, tz)}</p>
           </div>
           <Badge variant={STATUS[s.status].variant}>{STATUS[s.status].label}</Badge>
           {editable && (
@@ -166,7 +200,7 @@ function SessionScreen({ id }: { id: string }) {
             className="text-center font-mono text-5xl font-bold tabular-nums sm:text-6xl"
             aria-label="Time played"
           >
-            {formatDuration(seconds)}
+            {formatHoursMinutes(seconds)}
           </p>
           <dl className="grid grid-cols-3 gap-2 text-center">
             <div>
@@ -184,7 +218,8 @@ function SessionScreen({ id }: { id: string }) {
             <div>
               <dt className="text-xs text-muted-foreground">Total</dt>
               <dd className="text-lg font-bold text-primary">
-                <Money paise={tableCharge + discount + itemsTotal} />
+                {/* The bill is always rounded up to a whole rupee. */}
+                <Money paise={Math.ceil((tableCharge + discount + itemsTotal) / 100) * 100} />
               </dd>
             </div>
           </dl>
@@ -201,10 +236,18 @@ function SessionScreen({ id }: { id: string }) {
                     {seg.tableName} · <Money paise={seg.ratePerHourPaise} />
                     /h
                   </span>
-                  <span className="tabular-nums">{formatDuration(playedSeconds([seg], now))}</span>
+                  <span className="tabular-nums">
+                    {formatHoursMinutes(playedSeconds([seg], now))}
+                  </span>
                 </li>
               ))}
             </ul>
+          )}
+          {held && (
+            <p className="text-center text-sm text-muted-foreground">
+              Stopped. {s.tableName} is free for others. Tap Play again when they carry on, or Close
+              &amp; pay to settle now.
+            </p>
           )}
           {editable ? (
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
@@ -218,7 +261,22 @@ function SessionScreen({ id }: { id: string }) {
                   <Play /> Resume
                 </Button>
               )}
-              {s.status !== "reopened" && (
+              {(s.status === "open" || s.status === "paused") && (
+                <Button
+                  variant="outline"
+                  disabled={busy}
+                  title="Free the table now; the players pay for all their time later"
+                  onClick={() => hold.mutate()}
+                >
+                  <PauseOctagon /> Stop for now
+                </Button>
+              )}
+              {held && (
+                <Button disabled={busy} onClick={() => setDialog("again")}>
+                  <Play /> Play again
+                </Button>
+              )}
+              {s.status !== "reopened" && !held && (
                 <Button variant="outline" onClick={() => setDialog("move")}>
                   <ArrowRightLeft /> Move
                 </Button>
@@ -247,6 +305,7 @@ function SessionScreen({ id }: { id: string }) {
               onPick={(p) => addItem.mutate(p)}
               disabled={addItem.isPending}
               counts={counts}
+              adding={addItem.isPending ? addItem.variables : null}
             />
           </section>
         )}
@@ -254,10 +313,18 @@ function SessionScreen({ id }: { id: string }) {
 
       <aside className="grid content-start gap-3">
         <h2 className="font-semibold">Items on this table</h2>
-        {!s.items.length ? (
+        {!s.items.length && !addItem.isPending ? (
           <EmptyState icon={Receipt} title="No items yet" text="Tap a product to add it." />
         ) : (
           <ul className="grid gap-2">
+            {addItem.isPending && addItem.variables && (
+              <li>
+                <Card className="flex items-center gap-2 border-dashed p-3 text-muted-foreground">
+                  <Loader2 className="size-4 animate-spin text-primary" aria-hidden />
+                  <span className="truncate">Adding {addItem.variables.name}…</span>
+                </Card>
+              </li>
+            )}
             {s.items.map((i) => (
               <li key={i.id}>
                 <Card className="flex items-center justify-between gap-2 p-3">
@@ -267,7 +334,7 @@ function SessionScreen({ id }: { id: string }) {
                       {i.productName}
                     </p>
                     <p className="text-xs text-muted-foreground">
-                      <Money paise={i.amountPaise} /> · {i.addedByName}
+                      <Money paise={i.amountPaise} /> · {clockText(i.addedAt, tz)} · {i.addedByName}
                       {i.fromCounterTab && " · from counter tab"}
                     </p>
                   </div>
@@ -277,11 +344,13 @@ function SessionScreen({ id }: { id: string }) {
                       size="icon"
                       aria-label={`Remove ${i.productName}`}
                       disabled={busy}
-                      onClick={() => {
-                        if (confirm(`Remove ${i.productName}?`)) removeItem.mutate(i.id);
-                      }}
+                      onClick={() => removeItem.mutate(i)}
                     >
-                      <Trash2 className="text-destructive" />
+                      {removeItem.isPending && removeItem.variables?.id === i.id ? (
+                        <Loader2 className="animate-spin text-destructive" aria-hidden />
+                      ) : (
+                        <Trash2 className="text-destructive" />
+                      )}
                     </Button>
                   )}
                 </Card>
@@ -310,8 +379,11 @@ function SessionScreen({ id }: { id: string }) {
         <AddTabToSessionDialog sessionId={s.id} onClose={() => setDialog(null)} />
       )}
       {dialog === "customer" && <CustomerDialog session={s} onClose={() => setDialog(null)} />}
+      {dialog === "again" && <PlayAgainDialog session={s} onClose={() => setDialog(null)} />}
       {dialog === "move" && <MoveDialog session={s} onClose={() => setDialog(null)} />}
-      {dialog === "start" && <StartTimeDialog session={s} onClose={() => setDialog(null)} />}
+      {dialog === "start" && (
+        <StartTimeDialog session={s} now={now} onClose={() => setDialog(null)} />
+      )}
       {dialog === "void" && (
         <VoidDialog session={s} onClose={() => setDialog(null)} onVoided={() => router.push("/")} />
       )}

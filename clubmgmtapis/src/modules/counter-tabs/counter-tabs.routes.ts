@@ -18,6 +18,8 @@ const createBody = z
   .refine((v) => !(v.customerId && v.customerName), "Choose a customer or type a name, not both");
 const closeBody = z.object({
   version: z.number().int().positive(),
+  /** Who pays, chosen at payment (needed for credit when the tab was opened with just a name). */
+  customerId: z.uuid().nullish(),
   payments: paymentsSchema,
   adjustment: adjustmentSchema.nullish(),
 });

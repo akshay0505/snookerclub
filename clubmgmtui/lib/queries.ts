@@ -20,6 +20,8 @@ export const keys = {
   board: ["board"] as const,
   session: (id: string) => ["session", id] as const,
   reopened: ["sessions", "reopened"] as const,
+  /** Under "board" so every board refresh also refreshes the stopped games. */
+  held: ["board", "held"] as const,
   products: (all = false) => ["products", { all }] as const,
   tables: (all = false) => ["tables", { all }] as const,
   tableTypes: ["table-types"] as const,
@@ -50,6 +52,15 @@ export function useSession(id: string | null) {
     queryKey: keys.session(id ?? ""),
     queryFn: () => api<{ serverNow: string; session: SessionDetail }>(`/sessions/${id}`),
     enabled: !!id,
+    refetchInterval: POLL_MS,
+  });
+}
+
+/** Games stopped for now that will be paid later. */
+export function useHeld() {
+  return useQuery({
+    queryKey: keys.held,
+    queryFn: () => api<{ serverNow: string; items: SessionDetail[] }>("/sessions?status=held"),
     refetchInterval: POLL_MS,
   });
 }

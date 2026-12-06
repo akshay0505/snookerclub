@@ -4,7 +4,7 @@ import { formatPaise } from "@snooker/billing-engine";
 import { AlarmClock, CalendarCheck, TrendingDown, TrendingUp } from "lucide-react";
 import Link from "next/link";
 import { changeText, hoursText, useDash, type Today } from "@/lib/dashboard";
-import { formatDuration, useServerNow } from "@/lib/server-time";
+import { formatHoursMinutes, useServerNow } from "@/lib/server-time";
 import { Card } from "../ui/card";
 import { Spinner } from "../ui/spinner";
 
@@ -99,10 +99,14 @@ export function TodayStrip() {
             {data.running.sessions.map((s) => (
               <li key={s.sessionId} className="flex justify-between gap-2">
                 <span className="truncate">
-                  {s.tableName} · {s.customerName}
+                  {s.status === "held" ? s.customerName : `${s.tableName} · ${s.customerName}`}
                 </span>
                 <span className="tabular-nums text-muted-foreground">
-                  {s.status === "paused" ? "paused" : formatDuration(s.playedSeconds + since)}
+                  {s.status === "held"
+                    ? "stopped, pays later"
+                    : s.status === "paused"
+                      ? "paused"
+                      : formatHoursMinutes(s.playedSeconds + since)}
                 </span>
               </li>
             ))}

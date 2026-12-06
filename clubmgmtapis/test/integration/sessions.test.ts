@@ -117,10 +117,11 @@ describe("pause, resume, move", () => {
       ["Table 3", 20_000],
       ["Table 1", 30_000],
     ]);
-    // 101 min → 105: Medium 40 min (₹133.33) + Royal 65 min (₹325)
+    // 101 min → 105: Medium 40 min (₹133.33) + Royal 65 min (₹325), then 67 paise round off
     expect(detail.estimate.lines.map((l: { amountPaise: number }) => l.amountPaise)).toEqual([
-      13_333, 32_500,
+      13_333, 32_500, 67,
     ]);
+    expect(detail.estimate.totalPaise).toBe(45_900);
     // The old table is free again, the new one is busy.
     expect((await w.post("/api/v1/sessions", { tableId: m.t3.id })).status).toBe(201);
     expect(
@@ -143,6 +144,166 @@ describe("pause, resume, move", () => {
       "Table 4",
     ]);
     expect(detail.estimate.time.actualMinutes).toBe(20);
+  });
+});
+
+describe("stop for now, pay later", () => {
+  it("frees the table, keeps the time unpaid, carries on at another table and bills once", async () => {
+    const w = await loginAs(ctx.app, "ravi");
+    const s = await start(w, m.t1.id, { walkInName: "Rohit" }); // Royal ₹300/h
+    ctx.clock.advanceMinutes(30);
+    const held = await w.post(`/api/v1/sessions/${s.id}/hold`);
+    expect(held.status).toBe(200);
+    expect(held.body.session.status).toBe("held");
+    expect(held.body.session.estimate.time.actualMinutes).toBe(30);
+
+    // The table is free for the next group; the stopped game waits in its own list.
+    const board = (await w.get("/api/v1/board")).body;
+    expect(board.tables.find((t: { id: string }) => t.id === m.t1.id).session).toBeNull();
+    const other = await start(w, m.t1.id);
+    const list = (await w.get("/api/v1/sessions?status=held")).body.items;
+    expect(list.map((x: { id: string }) => x.id)).toEqual([s.id]);
+    expect((await w.post(`/api/v1/sessions/${s.id}/hold`)).body.error.code).toBe("NOT_ON_TABLE");
+    expect(
+      (await w.post(`/api/v1/sessions/${s.id}/move`, { tableId: m.t3.id })).body.error.code,
+    ).toBe("SESSION_HELD");
+
+    // 45 minutes later they play again, on whichever table is free. The gap is never billed.
+    ctx.clock.advanceMinutes(45);
+    expect(
+      (await w.post(`/api/v1/sessions/${s.id}/resume`, { tableId: m.t1.id })).body.error.code,
+    ).toBe("TABLE_BUSY");
+    const again = await w.post(`/api/v1/sessions/${s.id}/resume`, { tableId: m.t3.id });
+    expect(again.status).toBe(200);
+    expect(again.body.session).toMatchObject({ status: "open", tableName: "Table 3" });
+    expect((await w.get("/api/v1/sessions?status=held")).body.items).toEqual([]);
+    ctx.clock.advanceMinutes(30);
+
+    const preview = (await w.get(`/api/v1/sessions/${s.id}`)).body.session;
+    expect(
+      preview.segments.map((x: { tableName: string; ratePerHourPaise: number }) => [
+        x.tableName,
+        x.ratePerHourPaise,
+      ]),
+    ).toEqual([
+      ["Table 1", 30_000],
+      ["Table 3", 20_000],
+    ]);
+    expect(preview.estimate.time.actualMinutes).toBe(60);
+    const close = await w.postIdem(`/api/v1/sessions/${s.id}/close`, newKey(), {
+      version: preview.version,
+      payments: [{ method: "cash", amountPaise: preview.estimate.totalPaise }],
+    });
+    expect(close.status).toBe(201);
+    // Royal 30 min (₹150) + Medium 30 min (₹100), one bill.
+    expect(close.body.bill.totalPaise).toBe(25_000);
+    expect((await w.get(`/api/v1/sessions/${other.id}`)).body.session.status).toBe("open");
+  });
+
+  it("a stopped game can be paid without playing again, and carries on at its own table by default", async () => {
+    const w = await loginAs(ctx.app, "ravi");
+    const s = await start(w, m.t2.id);
+    ctx.clock.advanceMinutes(60);
+    await w.post(`/api/v1/sessions/${s.id}/pause`);
+    expect((await w.post(`/api/v1/sessions/${s.id}/hold`)).body.session.status).toBe("held");
+    ctx.clock.advanceMinutes(10);
+    const back = await w.post(`/api/v1/sessions/${s.id}/resume`);
+    expect(back.body.session).toMatchObject({ status: "open", tableName: "Table 2" });
+    ctx.clock.advanceMinutes(5);
+    const held = (await w.post(`/api/v1/sessions/${s.id}/hold`)).body.session;
+    ctx.clock.advanceMinutes(120);
+    const close = await w.postIdem(`/api/v1/sessions/${s.id}/close`, newKey(), {
+      version: held.version,
+      payments: [{ method: "cash", amountPaise: held.estimate.totalPaise }],
+    });
+    expect(close.status).toBe(201);
+    expect(close.body.bill.totalPaise).toBe(held.estimate.totalPaise);
+  });
+});
+
+describe("closing with an earlier end time", () => {
+  it("bills only up to when play really ended, with a reason, and audits the change", async () => {
+    const w = await loginAs(ctx.app, "ravi");
+    const s = await start(w, m.t1.id, { walkInName: "Rohit" }); // Royal ₹300/h
+    const startedAt = ctx.clock.now().getTime();
+    ctx.clock.advanceMinutes(60); // they finish here…
+    ctx.clock.advanceMinutes(90); // …but the internet is down until now
+    const end = new Date(startedAt + 60 * 60_000).toISOString();
+
+    const pv = (
+      await w.get(`/api/v1/sessions/${s.id}/bill-preview?endedAt=${encodeURIComponent(end)}`)
+    ).body;
+    expect(pv.preview.time.actualMinutes).toBe(60);
+    expect(pv.preview.totalPaise).toBe(30_000);
+
+    const body = (extra: object) => ({
+      version: pv.version,
+      payments: [{ method: "cash", amountPaise: 30_000 }],
+      endedAt: end,
+      ...extra,
+    });
+    const noReason = await w.postIdem(`/api/v1/sessions/${s.id}/close`, newKey(), body({}));
+    expect(noReason.body.error.code).toBe("REASON_REQUIRED");
+    const future = new Date(ctx.clock.now().getTime() + 10 * 60_000).toISOString();
+    expect(
+      (
+        await w.postIdem(
+          `/api/v1/sessions/${s.id}/close`,
+          newKey(),
+          body({ endedAt: future, endReason: "net down" }),
+        )
+      ).body.error.code,
+    ).toBe("END_IN_FUTURE");
+    const beforeStart = new Date(startedAt - 60_000).toISOString();
+    expect(
+      (
+        await w.postIdem(
+          `/api/v1/sessions/${s.id}/close`,
+          newKey(),
+          body({ endedAt: beforeStart, endReason: "net down" }),
+        )
+      ).body.error.code,
+    ).toBe("END_BEFORE_START");
+
+    const ok = await w.postIdem(
+      `/api/v1/sessions/${s.id}/close`,
+      newKey(),
+      body({ endReason: "Internet was down" }),
+    );
+    expect(ok.status).toBe(201);
+    expect(ok.body.bill.totalPaise).toBe(30_000);
+    const after = (await w.get(`/api/v1/sessions/${s.id}`)).body.session;
+    expect(after.endedAt).toBe(end);
+    expect(after.segments[0].endedAt).toBe(end);
+    const [audit] = (
+      await ctx.db.execute<{ after: { endTimeChanged: { to: string } }; reason: string }>(
+        sql`select after, reason from audit_logs where entity_id = ${s.id} and action = 'session.close'`,
+      )
+    ).rows;
+    expect(audit!.after.endTimeChanged.to).toBe(end);
+    expect(audit!.reason).toContain("Internet was down");
+  });
+
+  it("a paused game's end can only move earlier than the pause", async () => {
+    const w = await loginAs(ctx.app, "ravi");
+    const s = await start(w, m.t3.id);
+    const startedAt = ctx.clock.now().getTime();
+    ctx.clock.advanceMinutes(40);
+    const paused = (await w.post(`/api/v1/sessions/${s.id}/pause`)).body.session;
+    ctx.clock.advanceMinutes(30);
+    const later = new Date(startedAt + 50 * 60_000).toISOString();
+    const res = await w.postIdem(`/api/v1/sessions/${s.id}/close`, newKey(), {
+      version: paused.version,
+      payments: [{ method: "cash", amountPaise: 100 }],
+      endedAt: later,
+      endReason: "forgot",
+    });
+    expect(res.body.error.code).toBe("END_AFTER_STOP");
+    const earlier = new Date(startedAt + 30 * 60_000).toISOString();
+    const pv = (
+      await w.get(`/api/v1/sessions/${s.id}/bill-preview?endedAt=${encodeURIComponent(earlier)}`)
+    ).body;
+    expect(pv.preview.time.actualMinutes).toBe(30);
   });
 });
 

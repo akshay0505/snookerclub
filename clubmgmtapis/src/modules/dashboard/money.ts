@@ -6,7 +6,7 @@ import { num, rows } from "./context.js";
  * Revenue (earned) per business date, from paid bills only: a reopened bill is reversed and
  * drops out; the corrected bill counts on its own date. Table = table time after discounts
  * and membership minutes; items = products; membership = plans sold (recharge bills);
- * adjustments = manual changes on bills. Every bill's lines add up to its total.
+ * adjustments = manual changes on bills plus the round-off to whole rupees. Every bill's lines add up to its total.
  */
 export interface RevenueDay {
   date: string;
@@ -32,7 +32,7 @@ export async function revenueByDay(
           coalesce(sum(l.amount_paise) filter (where l.line_type in ('table', 'discount', 'free_minutes')), 0) as table_paise,
           coalesce(sum(l.amount_paise) filter (where l.line_type = 'item'), 0) as item_paise,
           coalesce(sum(l.amount_paise) filter (where l.line_type = 'recharge'), 0) as membership_paise,
-          coalesce(sum(l.amount_paise) filter (where l.line_type = 'adjustment'), 0) as adjustment_paise,
+          coalesce(sum(l.amount_paise) filter (where l.line_type in ('adjustment', 'round_off')), 0) as adjustment_paise,
           count(distinct b.id) as bills
         from bills b join bill_lines l on l.bill_id = b.id
         where b.status = 'paid' and b.business_date between ${from} and ${to} ${cut}

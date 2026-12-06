@@ -2,15 +2,16 @@
 
 import { parseRupeesToPaise } from "@snooker/billing-engine";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Ticket } from "lucide-react";
+import { Clock, Ticket } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback, useState } from "react";
 import { api } from "@/lib/api";
-import { useMe } from "@/lib/auth";
+import { useMe, useSettings } from "@/lib/auth";
 import { errorCode, errorText } from "@/lib/errors";
 import { useIdempotencyKey } from "@/lib/idempotency";
 import { keys } from "@/lib/queries";
 import type { Bill, BillEstimate, CreditInfo } from "@/lib/types";
+import { clockText, clubClock, lastOccurrence } from "@/lib/zoned";
 import { BillLines } from "../bill-lines";
 import { Money } from "../money";
 import { PaymentEntry, type PaymentState } from "../payment-entry";
@@ -93,6 +94,88 @@ function AdjustmentFields({
   );
 }
 
+/**
+ * For a game that finished before staff could close it (internet down, or forgotten):
+ * bill only up to when play really ended. Needs a reason; the change is audited.
+ */
+function EndTimeFields({
+  serverNow,
+  tz,
+  time,
+  reason,
+  error,
+  onChange,
+}: {
+  serverNow: number;
+  tz: string;
+  time: string | null;
+  reason: string;
+  error: string | null;
+  onChange: (time: string | null, reason: string) => void;
+}) {
+  const shown = time ?? clubClock(serverNow, tz).time;
+  const at = time ? lastOccurrence(time, serverNow, tz) : null;
+  const ago = at ? Math.round((serverNow - at.getTime()) / 60_000) : 0;
+  return (
+    <details className="rounded-md border p-3" open={!!time}>
+      <summary className="flex cursor-pointer items-center gap-2 text-sm font-semibold">
+        <Clock className="size-4" aria-hidden /> Game ended earlier?
+      </summary>
+      <div className="mt-3 grid gap-3">
+        <p className="text-xs text-muted-foreground">
+          If the bill could not be closed on time (internet down, or forgotten), set when play
+          really ended. Only time up to then is charged.
+        </p>
+        <Field
+          label="Ended at"
+          htmlFor="ended-at"
+          hint={
+            error
+              ? undefined
+              : at
+                ? `${clockText(at.getTime(), tz)}, ${ago} min ago`
+                : "Now. Change it to charge less time."
+          }
+          error={error ?? undefined}
+        >
+          <Input
+            id="ended-at"
+            type="time"
+            value={shown}
+            onChange={(e) =>
+              e.target.value &&
+              onChange(
+                e.target.value === clubClock(serverNow, tz).time ? null : e.target.value,
+                reason,
+              )
+            }
+          />
+        </Field>
+        {time && (
+          <Field label="Why is the end time changed?" htmlFor="end-reason">
+            <Input
+              id="end-reason"
+              value={reason}
+              maxLength={300}
+              placeholder="e.g. Internet was down"
+              onChange={(e) => onChange(time, e.target.value)}
+            />
+          </Field>
+        )}
+        {time && (
+          <button
+            type="button"
+            className="justify-self-start text-sm font-medium text-primary"
+            onClick={() => onChange(null, "")}
+          >
+            Use the current time instead
+          </button>
+        )}
+      </div>
+    </details>
+  );
+}
+
 export function CloseDialog({ sessionId, onClose }: { sessionId: string; onClose: () => void }) {
   const qc = useQueryClient();
   const router = useRouter();
@@ -105,6 +188,16 @@ export function CloseDialog({ sessionId, onClose }: { sessionId: string; onClose
 
   // Membership minutes are applied only when staff switch this on.
   const [useMembership, setUseMembership] = useState(false);
+  const tz = useSettings().data?.timezone ?? "Asia/Kolkata";
+  const [end, setEnd] = useState<{ time: string | null; reason: string }>({
+    time: null,
+    reason: "",
+  });
+  // The server clock decides "today or yesterday" for the picked time.
+  const [serverNow, setServerNow] = useState<number | null>(null);
+  const endAt =
+    end.time && serverNow !== null ? lastOccurrence(end.time, serverNow, tz).toISOString() : null;
+  const endOk = !endAt || end.reason.trim().length >= 3;
   const adjOn = !!adjustment && adjustment.reason.trim().length >= 3;
   const params = new URLSearchParams();
   if (adjOn) {
@@ -112,10 +205,15 @@ export function CloseDialog({ sessionId, onClose }: { sessionId: string; onClose
     params.set("adjustmentReason", adjustment.reason);
   }
   if (useMembership) params.set("useMembership", "1");
+  if (endAt) params.set("endedAt", endAt);
   const query = params.size ? `?${params}` : "";
   const preview = useQuery({
     queryKey: ["bill-preview", sessionId, query],
-    queryFn: () => api<Preview>(`/sessions/${sessionId}/bill-preview${query}`),
+    queryFn: async () => {
+      const r = await api<Preview>(`/sessions/${sessionId}/bill-preview${query}`);
+      setServerNow((n) => n ?? Date.parse(r.serverNow));
+      return r;
+    },
     refetchInterval: 30_000,
     placeholderData: (prev) => prev,
   });
@@ -125,6 +223,7 @@ export function CloseDialog({ sessionId, onClose }: { sessionId: string; onClose
     payments: pay.payments,
     adjustment: adjOn ? adjustment : null,
     useMembership: useMembership && !!preview.data?.membership?.applied,
+    ...(endAt ? { endedAt: endAt, endReason: end.reason.trim() } : {}),
   };
   const idem = useIdempotencyKey(body);
 
@@ -192,6 +291,16 @@ export function CloseDialog({ sessionId, onClose }: { sessionId: string; onClose
               <span className="text-lg font-semibold">Total</span>
               <Money paise={p.totalPaise} className="text-2xl font-bold" />
             </div>
+            {serverNow !== null && (
+              <EndTimeFields
+                serverNow={serverNow}
+                tz={tz}
+                time={end.time}
+                reason={end.reason}
+                error={endAt && preview.error ? errorText(preview.error) : null}
+                onChange={(time, reason) => setEnd({ time, reason })}
+              />
+            )}
             {me?.role === "admin" && <AdjustmentFields onChange={setAdjustment} />}
             <PaymentEntry
               key={p.totalPaise}
@@ -207,7 +316,9 @@ export function CloseDialog({ sessionId, onClose }: { sessionId: string; onClose
             <Button
               size="lg"
               loading={close.isPending}
-              disabled={!pay.valid || preview.isFetching || close.isPending}
+              disabled={
+                !pay.valid || preview.isFetching || preview.isError || !endOk || close.isPending
+              }
               onClick={() => close.mutate()}
             >
               Confirm payment · <Money paise={p.totalPaise} />

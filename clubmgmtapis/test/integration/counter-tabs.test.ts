@@ -145,6 +145,36 @@ describe("paying a tab", () => {
     ).toBe(409);
   });
 
+  it("a tab opened with just a name goes on credit once a customer is picked at payment", async () => {
+    const w = await loginAs(ctx.app, "ravi");
+    const t = await openTab(w, {
+      customerName: "Sanjay",
+      items: [{ productId: m.water.id, quantity: 2 }],
+    });
+    // No saved customer yet: credit is refused.
+    const refused = await w.postIdem(`/api/v1/counter-tabs/${t.id}/close`, newKey(), {
+      version: t.version,
+      payments: [{ method: "credit", amountPaise: t.totalPaise }],
+    });
+    expect(refused.status).toBe(422);
+
+    const c = (await w.post("/api/v1/customers", { name: "Sanjay Rao" })).body.customer;
+    const paid = await w.postIdem(`/api/v1/counter-tabs/${t.id}/close`, newKey(), {
+      version: t.version,
+      customerId: c.id,
+      payments: [{ method: "credit", amountPaise: t.totalPaise }],
+    });
+    expect(paid.status).toBe(201);
+    expect(paid.body.bill).toMatchObject({ customerName: "Sanjay Rao" });
+    const after = (await w.get(`/api/v1/customers/${c.id}`)).body.customer;
+    expect(after.duePaise).toBe(t.totalPaise);
+    expect((await w.get(`/api/v1/counter-tabs/${t.id}`)).body.tab).toMatchObject({
+      status: "paid",
+      customerId: c.id,
+      customerName: "Sanjay Rao",
+    });
+  });
+
   it("refuses a stale version, wrong payments and an empty tab", async () => {
     const w = await loginAs(ctx.app, "ravi");
     const tab = await openTab(w, {

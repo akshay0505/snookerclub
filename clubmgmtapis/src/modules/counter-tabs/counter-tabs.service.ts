@@ -359,7 +359,12 @@ export function createCounterTabsService(deps: { db: Db; now: () => Date }) {
     /** Pays the tab: one counter bill, same rules as a quick counter sale. */
     async close(
       id: string,
-      v: { version: number; payments: PaymentInput[]; adjustment?: AdjustmentBody | null },
+      v: {
+        version: number;
+        payments: PaymentInput[];
+        adjustment?: AdjustmentBody | null;
+        customerId?: string | null;
+      },
       idem: IdempotencyRequest,
       actor: Actor,
       role: Role,
@@ -374,6 +379,26 @@ export function createCounterTabsService(deps: { db: Db; now: () => Date }) {
         if (!items.length)
           throw unprocessable("EMPTY_TAB", "This tab has no items. Cancel it instead");
         const at = now();
+        // A customer picked at payment becomes the tab's customer, so credit can go on their account.
+        let customerId = o.customerId;
+        let customerName = o.customerName;
+        if (v.customerId && v.customerId !== o.customerId) {
+          const c = await customersRepo.findById(tx, v.customerId);
+          if (!c?.isActive)
+            throw unprocessable("UNKNOWN_CUSTOMER", "Customer not found or no longer active");
+          customerId = c.id;
+          customerName = c.name;
+          await counterTabsRepo.update(tx, o.id, { customerId, customerName });
+          await writeAudit(tx, {
+            userId: actor.userId,
+            requestId: actor.requestId,
+            entityType: "counter_tab",
+            entityId: o.id,
+            action: "counter_tab.customer_change",
+            before: { customerId: o.customerId, customerName: o.customerName },
+            after: { customerId, customerName },
+          });
+        }
         const result = runEngine(() =>
           computeBill({
             now: at,
@@ -395,8 +420,8 @@ export function createCounterTabsService(deps: { db: Db; now: () => Date }) {
           kind: "counter",
           sessionId: null,
           counterOrderId: o.id,
-          customerId: o.customerId,
-          customerName: o.customerName,
+          customerId,
+          customerName,
           adjustmentReason: v.adjustment?.reason.trim() ?? null,
           payments: v.payments,
           at,
